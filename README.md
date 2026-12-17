@@ -1,12 +1,12 @@
 # Logitech G510 Control Deck ⌨️📺
 
 > **A fast, lightweight, and modern Linux driver & desktop control deck for the Logitech G510 and G510s gaming keyboards.**  
-> Built from scratch in native Rust. Gives you a working GamePanel LCD, custom RGB lighting, 54 macro shortcuts, and an interactive control center — without frozen typing or bloated background processes.
+> Native C++ backend and FTXUI control deck (Rust CLI and legacy daemons remain available). Gives you a working GamePanel LCD, custom RGB lighting, 54 macro shortcuts, and an interactive control center — without frozen typing or bloated background processes.
 
 [![Release](https://img.shields.io/github/v/release/SWORDIntel/G510s-Drive?color=red&label=release)](https://github.com/SWORDIntel/G510s-Drive/releases)
 [![License](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora-orange)](https://github.com/SWORDIntel/G510s-Drive)
-[![RAM Usage](https://img.shields.io/badge/memory-~1.5%20MB%20RAM-brightgreen)](https://github.com/SWORDIntel/G510s-Drive)
+[![RAM Usage](https://img.shields.io/badge/memory-~5%20MB%20RAM-brightgreen)](https://github.com/SWORDIntel/G510s-Drive)
 
 ---
 
@@ -19,7 +19,7 @@ If you've ever tried using a Logitech G510 or G510s on modern Linux, you've prob
 
 **This project solves that cleanly:**
 - **Zero typing lag**: Uses native Linux `hidraw` on Interface 1. The standard `hid-lg-g15` kernel driver stays attached, so your typing, media keys, and gaming switches never freeze.
-- **Ultra-lightweight**: Built in Rust. The background daemon (`g510d`) runs silently in the background using just **~1.5 MB of RAM**.
+- **Ultra-lightweight**: The LCD, RGB, macro and IPC backend is native C++ (`g510deck-cpp --service`), using only a few MB of RAM with no interpreter overhead.
 - **Modern Desktop Ready**: Includes an interactive terminal UI (TUI), desktop Start Menu entry, app icons, and an extensible plugin system.
 
 ---
@@ -32,7 +32,7 @@ If you've ever tried using a Logitech G510 or G510s on modern Linux, you've prob
 | 🎨 **Full RGB Backlighting** | Set any color or brightness, switch between profiles, or trigger pulsing / flashing reactive alert animations. |
 | ⌨️ **54 Dedicated Macro Slots** | 18 physical G-keys across 3 profiles (M1, M2, M3). Map terminal commands, keystrokes (Copy, Paste, Undo), or app launchers. |
 | 🔴 **On-The-Fly Macro Recording** | Hit the physical **MR** key, tap a G-key, type your shortcut, and hit **MR** again to save. |
-| 🎛️ **Interactive Control Center** | The C++ FTXUI deck (`g510deck-cpp`) is the primary desktop interface, backed by `g510d`. The legacy Rust TUI source is retained as an opt-in, non-default fallback (`cargo build --features legacy-tui --bin g510deck`); normal builds and packages do not compile or install it. |
+| 🎛️ **Interactive Control Center** | The C++ FTXUI deck (`g510deck-cpp`) is the primary desktop interface and also hosts the background backend (`g510deck-cpp --service`), replacing the Rust `g510d` daemon. The legacy Rust TUI source is retained as an opt-in, non-default fallback (`cargo build --features legacy-tui --bin g510deck`); normal builds and packages do not compile or install it. |
 | 🔊 **Audio & Mic Mute Sync** | Physical mute buttons automatically sync with PipeWire / PulseAudio and show status toasts on the LCD. |
 | 🔌 **Custom Screen API** | Push your own custom dashboards or stats from Python, Bash, Node, or Go in 3 lines of code. |
 
@@ -49,7 +49,7 @@ Download the latest `.deb` directly from the [GitHub Releases page](https://gith
 sudo apt install ./g510-deck_0.2.0_amd64.deb
 ```
 
-That's it! The installer automatically sets up udev permissions, enables the background service, and adds the app to your Start Menu.
+That's it! The installer automatically sets up udev permissions, installs the C++ deck and its user-session backend unit (pulled in at login by the deck watchdog), and adds the app to your Start Menu.
 
 ### Option 2: Build and install from source
 
@@ -64,11 +64,20 @@ cd G510s-Drive
 ./install.sh
 ```
 
-The installer handles cargo release compilation, installs the binaries to `/usr/local/bin`, installs icons & desktop entries, and starts the systemd service.
+The installer builds the C++ deck/backend with CMake, builds the Rust CLI/legacy tools with Cargo,
+installs binaries to `/usr/local/bin`, installs icons/desktop entries and the user-session
+systemd units, and leaves the legacy system-level G510 service disabled. Building the G502 owner
+requires Debian's `libsystemd-dev` (runtime: `libsystemd0`) for persistent, checked systemd state
+queries.
 
 ---
 
 ## How to use it
+
+The wired G502 HERO HID++ CLI offers read-only device/LED status, raw sector backup, offline
+profile inspection, live read-only backup comparison and passive button/F13 observation. One
+explicitly guarded spare-profile write/restore test is also available; general writes are not.
+See [G502 driver status and limitations](docs/G502-DRIVER.md) before use.
 
 ### 1. Launch the Control Deck (TUI)
 
@@ -79,7 +88,30 @@ g510deck-cpp       # primary C++ / FTXUI deck
 # Optional source fallback (not built by default): cargo build --features legacy-tui --bin g510deck
 ```
 
-The C++ deck is a UI client for the shared `g510d` daemon; it has its own CMake project under `deck-cpp/` and is installed by `install.sh` and the Debian package builder. The legacy Rust TUI source can be explicitly built with the `legacy-tui` feature. In the C++ Lighting tab, **Select M1/M2/M3** saves the active profile in `~/.config/g510s-drive/config.json`; `g510d` reapplies it at startup, including the power-on color. A user-level watchdog starts the visible deck at login and relaunches it if it exits.
+The C++ deck is both the UI client and, via `g510deck-cpp --service`, the backend daemon (LCD, RGB, macros, IPC); it has its own CMake project under `deck-cpp/` and is installed by `install.sh` and the Debian package builder. The legacy Rust `g510d` binary remains only as a compatibility fallback. The legacy Rust TUI source can be explicitly built with the `legacy-tui` feature. In the C++ Lighting tab, **Select M1/M2/M3** saves the active profile in `~/.config/g510s-drive/config.json`; the backend reapplies it at startup, including the power-on color. A user-level watchdog starts the visible deck at login, pulls in the disabled-by-default user `g510-status.service` backend on demand, and relaunches the deck only on launcher failure (a user quit is final).
+
+### Backend service and login behavior
+
+- `g510deck-cpp --service` is the merged C++ backend (LCD rendering/transport, RGB LEDs and alerts, macro engine/uinput, evdev G-key and consumer-control handling, JSON-lines IPC) and is the C++ port of the legacy Rust `g510d`.
+- The user unit `g510-status.service` runs `g510deck-cpp --service --interval 1.0` with `G510_SOCKET=/tmp/g510d.sock`. It is intentionally **disabled** in `default.target`; `g510deck-watchdog.service` (enabled at login) pulls it in with `Wants=` and launches the visible deck.
+- The legacy system `g510-status.service` and `g510-watchdog.timer` are disabled/retired. The old `g510d` binary remains installed only as a compatibility fallback.
+- Build and test the C++ backend directly:
+  ```bash
+  cmake -S deck-cpp -B deck-cpp/build -DCMAKE_BUILD_TYPE=Release
+  cmake --build deck-cpp/build -j30
+  ./deck-cpp/build/backend_selftest
+  ./deck-cpp/build/ipc_selftest
+  ```
+
+### G6 / terminal launcher note
+
+G-key bindings are per-user in `~/.config/g510s-drive/config.json`; the repository defaults contain demo actions. **You will want to rebind G6 to your own terminal**, for example in each of `M1`, `M2`, and `M3`:
+
+```json
+"G6": {"type": "exec", "argv": ["/home/john/.local/bin/arxant-terminal-launcher", "launch"]}
+```
+
+Use any terminal command path. On the reference workstation G6 launches ARXANT Terminal in all profiles, and the G502 thumb/F13 terminal launch was unbound (`~/.config/hax/xbindkeysrc` keeps only the Ctrl+Shift voice binding; the optional `g510-thumb-launch.service` is installed disabled with an empty `COMMAND`).
 
 ```text
 ┌── Logitech G510 Control Deck ──────────────────────────────────────────────────────────────┐
@@ -160,15 +192,18 @@ g510ctl mute mic --toggle
 
 ## Custom LCD Plugins (Make your own screens)
 
-You can write plugins in any language. The daemon listens on a standard local Unix socket (`/run/user/<uid>/g510d.sock`) using simple JSON messages.
+You can write plugins in any language. The backend service listens on a standard local Unix socket (`G510_SOCKET`, defaulting to `/run/user/<uid>/g510d.sock` when present, otherwise `/tmp/g510d.sock`) using simple JSON messages.
 
 ### Example: Python Script (under 10 lines)
 
 ```python
-import socket, json
+import json, os, socket
 
+sock_path = os.environ.get("G510_SOCKET") or (
+    f"/run/user/{os.getuid()}/g510d.sock"
+    if os.path.exists(f"/run/user/{os.getuid()}/g510d.sock") else "/tmp/g510d.sock")
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect(f"/run/user/{os.getuid()}/g510d.sock")
+sock.connect(sock_path)
 
 # Register a custom screen in the carousel
 sock.sendall(json.dumps({

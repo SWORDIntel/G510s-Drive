@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -158,6 +159,26 @@ pub struct IpcServer {
     socket: PathBuf,
 }
 
+fn wait_for_client(listener: &UnixListener) -> io::Result<()> {
+    let mut fd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // Keep shutdown polling at 50 ms, but accept an arriving client immediately.
+    let result = unsafe { libc::poll(&mut fd, 1, 50) };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else if result > 0 && fd.revents & libc::POLLIN == 0 {
+        Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "IPC listener unavailable",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 impl IpcServer {
     pub fn new(state: IpcState) -> Self {
         let socket = socket_path();
@@ -190,7 +211,12 @@ impl IpcServer {
                         });
                     }
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(50));
+                        if let Err(error) = wait_for_client(&listener) {
+                            if error.kind() != io::ErrorKind::Interrupted {
+                                eprintln!("[ipc] Listener poll error: {error}");
+                                thread::sleep(Duration::from_millis(100));
+                            }
+                        }
                     }
                     Err(e) => {
                         eprintln!("[ipc] Accept error: {e}");
@@ -426,6 +452,43 @@ pub fn send_ipc_request(req: &IpcRequest) -> io::Result<IpcResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_wakes_for_a_pending_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("ipc.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let client = UnixStream::connect(dir.path().join("ipc.sock")).unwrap();
+        wait_for_client(&listener).unwrap();
+        let (_accepted, _) = listener.accept().unwrap();
+        drop(client);
+    }
+
+    #[test]
+    fn listener_serves_sequential_page_and_status_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ipc.sock");
+        let server = IpcServer { state: IpcState::default(), socket: socket.clone() };
+        let running = Arc::new(AtomicBool::new(true));
+        let handle = server.start(Arc::clone(&running)).unwrap();
+        for _ in 0..20 {
+            for cmd in [r#"{"cmd":"list_pages"}"#, r#"{"cmd":"get_status"}"#] {
+                let mut client = UnixStream::connect(&socket).unwrap();
+                client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                client.write_all(format!("{cmd}\n").as_bytes()).unwrap();
+                let mut reply = String::new();
+                BufReader::new(client).read_line(&mut reply).unwrap();
+                assert!(serde_json::from_str::<IpcResponse>(&reply).unwrap().ok);
+            }
+        }
+        running.store(false, Ordering::SeqCst);
+        handle.join().unwrap();
+        assert!(!socket.exists());
+    }
 
     #[test]
     fn test_ipc_request_serialization() {

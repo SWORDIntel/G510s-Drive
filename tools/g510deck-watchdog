@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Keep the C++ deck visible in a terminal; reopen it if the TUI or terminal dies.
+# Start the C++ deck once per login and leave it alone afterwards.
+#
+# This used to loop forever, relaunching the TUI a few seconds after it went
+# away, so quitting the deck (Esc, q, window close, or kill) was impossible to
+# make stick. A deck exit is now treated as the user's decision: only a launcher
+# that fails to start anything at all is retried, and only a bounded number of
+# times (the unit's StartLimit covers the rest).
 set -Eeuo pipefail
 
 uid="$(id -u)"
@@ -10,13 +16,25 @@ if [[ -z "$launcher" ]]; then
 fi
 
 trap 'exit 0' TERM INT HUP
-while :; do
-    if pgrep -u "$uid" -x g510deck-cpp >/dev/null 2>&1; then
-        sleep 5
-        continue
-    fi
 
-    "$launcher" || true
-    # Give the terminal and app time to start; if launch failed, retry gently.
-    sleep 10
+# The unit's Wants= starts the backend too; this keeps a manual run working.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start g510-status.service >/dev/null 2>&1 || true
+fi
+
+# Deck already up (typically started from the menu): nothing to supervise.
+if pgrep -u "$uid" -x g510deck-cpp >/dev/null 2>&1; then
+    exit 0
+fi
+
+max_attempts=3
+for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    if "$launcher"; then
+        # The launcher blocked until the deck window closed; stay closed.
+        exit 0
+    fi
+    sleep 5
 done
+
+echo "g510deck-watchdog: g510-launch-deck-cpp failed ${max_attempts} times; giving up" >&2
+exit 1

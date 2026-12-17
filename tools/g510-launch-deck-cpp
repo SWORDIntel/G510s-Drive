@@ -6,6 +6,27 @@ export DISPLAY="${DISPLAY:-:0}"
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 
+# Make sure the user-session backend is up even when launched from the menu.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start g510-status.service >/dev/null 2>&1 || true
+fi
+
+# LightDM writes the X cookie shortly after the user manager starts, so a
+# login-time launch can race with X authentication. Wait for the display
+# before handing the terminal a doomed start.
+if command -v xset >/dev/null 2>&1; then
+    for _ in $(seq 1 60); do
+        if timeout 2 xset q >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+    if ! timeout 2 xset q >/dev/null 2>&1; then
+        echo "X display is not available yet; retrying later" >&2
+        exit 1
+    fi
+fi
+
 APP="$(command -v g510deck-cpp || true)"
 if [[ -z "$APP" || ! -x "$APP" ]]; then
     echo "g510deck-cpp is not installed or not on PATH" >&2

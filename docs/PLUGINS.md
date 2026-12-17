@@ -2,7 +2,7 @@
 
 The **G510s-Drive IPC Plugin Engine** provides a high-performance, language-agnostic interface allowing external scripts, monitoring agents, and user applications to extend the Logitech G510 / G510s GamePanel LCD (160×43 monochrome display) with custom dynamic applets.
 
-Plugins communicate with the background daemon (`g510d`) over a local Unix Domain Socket using line-delimited JSON (`jsonlines`).
+Plugins communicate with the background backend service (`g510deck-cpp --service`, the C++ port of the legacy Rust `g510d`) over a local Unix Domain Socket using line-delimited JSON (`jsonlines`).
 
 ---
 
@@ -17,12 +17,12 @@ Plugins communicate with the background daemon (`g510d`) over a local Unix Domai
                                           | USB hidraw / evdev
                                           v
                       +---------------------------------------+
-                      |            g510d (Rust)               |
-                      |   Carousel  |  Macros  |  Renderer   |
+                      |      g510deck-cpp --service (C++)     |
+                      |  Carousel | Macros | Renderer | IPC  |
                       +-------------------+-------------------+
                                           ^
                                           |  Unix Domain Socket
-                                          |  (/run/user/$UID/g510d.sock)
+                                          |  (G510_SOCKET, default /tmp/g510d.sock)
                    +----------------------+----------------------+
                    |                                             |
                    v                                             v
@@ -44,8 +44,8 @@ Plugins communicate with the background daemon (`g510d`) over a local Unix Domai
 ## 2. IPC Protocol Specification
 
 ### Socket Location
-- **Primary**: `/run/user/<uid>/g510d.sock` (e.g. `/run/user/1000/g510d.sock` on systemd-based Linux)
-- **Fallback**: `/tmp/g510d.sock`
+- **Resolution order**: non-empty `G510_SOCKET`, then `/run/user/<uid>/g510d.sock` if it exists, otherwise `/tmp/g510d.sock`.
+- **Installed service**: `g510-status.service` sets `G510_SOCKET=/tmp/g510d.sock` for compatibility with existing plugins and `g502d`. The legacy primary path `/run/user/<uid>/g510d.sock` is still supported when present.
 - **Permissions**: `0600` (restricted to the active user).
 
 ### Wire Framing
@@ -57,11 +57,10 @@ Plugins communicate with the background daemon (`g510d`) over a local Unix Domai
 ```json
 {
   "ok": true,
-  "data": { ... },
-  "error": null
+  "data": { ... }
 }
 ```
-If an error occurs, `"ok": false` and `"error": "<description>"` will be returned.
+If an error occurs, `"ok": false` and `"error": "<description>"` will be returned; absent fields (`data` on error, `error` on success) are omitted rather than sent as `null`.
 
 ---
 
@@ -268,10 +267,12 @@ Queries daemon status, current active carousel page, and registered plugin count
     "version": "0.2.0",
     "active_page": 1,
     "dynamic_pages_count": 2,
-    "socket": "/run/user/1000/g510d.sock"
+    "socket": "/tmp/g510d.sock"
   }
 }
 ```
+
+`"daemon": "g510d"` and `"version": "0.2.0"` are retained for backward compatibility with the legacy Rust daemon and existing plugin clients.
 
 ### `set_profile`
 Switches the active macro map and persists the profile through the daemon's existing config path. The profile number must be 1, 2, or 3.
@@ -283,7 +284,7 @@ Switches the active macro map and persists the profile through the daemon's exis
 **Response:** `{"ok": true}` after the live macro engine has applied the selection.
 
 ### `lcd_mirror`
-Returns the last LCD report successfully written by `g510d`; it is a read-only snapshot and is not a hardware readback. The reply contains a 160×43 frame in G510 Report 3 layout (report ID, padding, then six vertical pixel blocks). It fails until the daemon has written its first frame.
+Returns the last LCD report successfully written by the backend service; it is a read-only snapshot and is not a hardware readback. The reply contains a 160×43 frame in G510 Report 3 layout (report ID, padding, then six vertical pixel blocks). It fails until the daemon has written its first frame.
 
 **Request:**
 ```json
@@ -364,7 +365,9 @@ import time
 import signal
 import shutil
 
-SOCKET_PATH = f"/run/user/{os.getuid()}/g510d.sock"
+SOCKET_PATH = os.environ.get("G510_SOCKET") or (
+    f"/run/user/{os.getuid()}/g510d.sock"
+    if os.path.exists(f"/run/user/{os.getuid()}/g510d.sock") else "/tmp/g510d.sock")
 PLUGIN_ID = "disk"
 
 def send_ipc(req):
@@ -429,7 +432,13 @@ Using `socat` or `nc -U` (openbsd netcat):
 
 ```bash
 #!/usr/bin/env bash
-SOCK="/run/user/$(id -u)/g510d.sock"
+if [[ -n "${G510_SOCKET:-}" ]]; then
+    SOCK="$G510_SOCKET"
+elif [[ -S "/run/user/$(id -u)/g510d.sock" ]]; then
+    SOCK="/run/user/$(id -u)/g510d.sock"
+else
+    SOCK="/tmp/g510d.sock"
+fi
 
 send_ipc() {
     echo "$1" | socat - "UNIX-CONNECT:$SOCK"

@@ -171,3 +171,12 @@ A modern Linux hardware control deck and driver for the Logitech G510 and G510s 
   - Anti-flutter filter suppressing mechanical quadrature contact chatter, rapid reversal spikes (<120ms), and rate limiting volume steps.
   - Passthrough of media keys (Play/Pause, Prev, Next, Stop, Mute) to virtual uinput.
   - Configurable `disable_volume_roller` kill-switch option in `config.json`.
+
+---
+
+## Phase 11: Native C++ Backend Merge & User-Session Service (2026-12-17)
+- [x] **C++ Backend Port**: Ported the Rust `g510d` daemon (LCD framebuffer/render/transport, telemetry pages, sysfs LEDs/alerts, audio mute, evdev G-key and consumer-control threads, macro engine/uinput, JSON-lines IPC server, file IPC fallbacks and watchdog notify) into `deck-cpp/src/backend/`.
+- [x] **Single C++ Binary**: `g510deck-cpp --service` runs the headless backend; the default mode remains the FTXUI control deck. Added `deck-cpp/src/backend/backend_selftest.cpp` plus CMake build targets and socket-path fallback parity with plugins.
+- [x] **User-Session Backend Service**: Added `assets/g510-status.user.service` (disabled by default, `ExecStart=g510deck-cpp --service --interval 1.0`, `G510_SOCKET=/tmp/g510d.sock`) and `Wants=`/ordering from `g510deck-watchdog.service`. `install.sh` and `tools/build-deb.sh` retire system `g510-status.service` and `g510-watchdog.timer` instead of enabling them; Rust `g510d` remains a compatibility fallback.
+- [x] **Peripheral Shortcut Cleanup**: G6 is bound to ARXANT Terminal in M1/M2/M3 in the workstation config; the G502 thumb/F13 terminal launch was removed and `g510-thumb-launch.service` is installed disabled/opt-in. Documentation notes that users should rebind G6 to their own terminal.
+- [x] **Documentation Refresh**: Updated `README.md`, `docs/KEYBOARD-CONTROLS.md`, `docs/PLUGINS.md`, G502 status docs, and packaging comments for the C++ backend, socket resolution, and G6 rebinding guidance.

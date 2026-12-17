@@ -2,8 +2,11 @@
 #include "tab_audio.h"
 #include "tab_lcd.h"
 #include "tab_macros.h"
+#include "backend/service.h"
 
 #include <unistd.h>
+#include <cmath>
+#include <exception>
 #include <iostream>
 
 #include <string>
@@ -15,8 +18,34 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 
-int main() {
+int main(int argc, char** argv) {
   using namespace ftxui;
+
+  // Backend service mode: headless g510d replacement (LCD, RGB, macros, IPC).
+  g510::ServiceOptions service_options;
+  bool service_mode = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--service" || arg == "--daemon") {
+      service_mode = true;
+    } else if (arg == "--invert") {
+      service_options.invert = true;
+    } else if ((arg == "--interval" || arg == "-i") && i + 1 < argc) {
+      try {
+        service_options.interval = std::stod(argv[++i]);
+      } catch (const std::exception&) {
+        std::cerr << "Invalid --interval value\n";
+        return 2;
+      }
+      if (!std::isfinite(service_options.interval)) {
+        std::cerr << "--interval must be a finite number\n";
+        return 2;
+      }
+    } else if ((arg == "--config" || arg == "-c") && i + 1 < argc) {
+      service_options.config_path = argv[++i];
+    }
+  }
+  if (service_mode) return g510::run_service(service_options);
 
   auto screen = ScreenInteractive::Fullscreen();
   const std::vector<std::string> labels = {"Lighting", "Macros", "LCD", "Audio"};

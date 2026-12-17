@@ -15,3 +15,8 @@ SUBSYSTEM=="leds", KERNEL=="g15*", RUN+="/bin/sh -c 'chgrp plugdev /sys%p/bright
 # Logitech G502 HERO / SE Gaming Mouse (046d:c08b) — hidraw access for
 # live LED control via HID++ 2.0 feature 0x8070 (Color LED Effects)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c08b", TAG+="uaccess", GROUP="plugdev", MODE="0660"
+
+# Grant the session user access to the G502 event nodes so the thumb-button
+# launcher can read them (read-only; no EVIOCGRAB, normal mouse input is
+# untouched).
+SUBSYSTEM=="input", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c08b", TAG+="uaccess", GROUP="plugdev", MODE="0660"

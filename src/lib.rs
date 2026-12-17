@@ -2,6 +2,7 @@ pub mod alerts;
 pub mod audio;
 pub mod events;
 pub mod framebuffer;
+pub mod g502;
 pub mod ipc;
 pub mod leds;
 pub mod macros;

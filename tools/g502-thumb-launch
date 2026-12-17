@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Launch a command from a G502 HERO / SE thumb button.
+
+The G502 SE HERO (046d:c08b) firmware implements no HID++ button
+reprogramming: feature 0x1810 (REPROG_CONTROLS_V4), 0x1B04
+(SPECIAL_BUTTONS) and 0x8090 (button spy) all report feature index 0, so a
+button cannot be diverted or rewritten in the device. Its buttons therefore
+only exist as plain evdev BTN_* codes on the mouse event node.
+
+This daemon reads that node and runs a command on the configured button.
+
+  MODE=read   (default) read-only: the button keeps its normal role as well.
+  MODE=grab   exclusively grabs the mouse and relays every other event
+              through uinput, so the button does nothing else. Needed when
+              the target is a navigation button (BTN_SIDE/BTN_EXTRA).
+
+The grab is released by the kernel as soon as this process dies, so a crash
+degrades to "button does its normal thing" rather than a frozen mouse.
+
+Run `g502-thumb-launch learn` to bind whatever button you press next.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+import select
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import evdev
+from evdev import ecodes
+
+VENDOR = 0x046D
+PRODUCT = 0xC08B
+UNIT = "g510-thumb-launch.service"
+AUTO = "AUTO"
+DEFAULT_COMMAND = "~/.local/bin/arxant-terminal"
+CONF_PATH = Path(
+    os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
+) / "g510" / "g502-thumb-launch.conf"
+LOG_PATH = Path(
+    os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
+) / "g510" / "g502-thumb-launch.log"
+LOG_MAX_BYTES = 1 << 20
+DEFAULTS = {
+    "BUTTON": AUTO,
+    "COMMAND": DEFAULT_COMMAND,
+    "MODE": "read",
+    "DEBOUNCE_MS": "600",
+    "LEARN_SECONDS": "0",
+}
+# Never adopted implicitly: the primary three are needed to use the machine.
+PRIMARY = {"BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE"}
+
+_KEY_NAMES: dict[int, str] = {}
+_KEY_CODES: dict[str, int] = {}
+# ecodes.ecodes is the complete name -> code table. The split KEY/BTN tables
+# are kept as a fallback for evdev builds that lack it.
+for _name, _code in getattr(ecodes, "ecodes", {}).items():
+    if isinstance(_name, str) and isinstance(_code, int):
+        _KEY_NAMES.setdefault(_code, _name)
+        _KEY_CODES.setdefault(_name, _code)
+for _table in (ecodes.KEY, ecodes.BTN):
+    for _k, _v in _table.items():
+        if isinstance(_k, int) and isinstance(_v, str):
+            _KEY_NAMES.setdefault(_k, _v)
+            _KEY_CODES.setdefault(_v, _k)
+        elif isinstance(_v, int) and isinstance(_k, str):
+            _KEY_NAMES.setdefault(_v, _k)
+            _KEY_CODES.setdefault(_k, _v)
+
+
+def log(msg: str) -> None:
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} g502-thumb-launch: {msg}"
+    print(line, flush=True)
+    # The unit's stdout is not always visible in the user journal, so the
+    # daemon also keeps a small rolling log next to its config.
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+            LOG_PATH.write_text("")
+        with LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def key_name(code: int) -> str:
+    return _KEY_NAMES.get(code, f"BTN_{code}")
+
+
+def number(cfg: dict[str, str], key: str, fallback: float) -> float:
+    """Parse a numeric config value instead of dying on a typo at 5s intervals."""
+    try:
+        return float(cfg[key])
+    except (KeyError, TypeError, ValueError):
+        log(f"{key}={cfg.get(key)!r} is not a number; using {fallback:g}")
+        return fallback
+
+
+def load_config() -> dict[str, str]:
+    cfg = dict(DEFAULTS)
+    try:
+        text = CONF_PATH.read_text()
+    except OSError:
+        return cfg
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        cfg[key.strip().upper()] = value.strip()
+    return cfg
+
+
+def save_config(cfg: dict[str, str]) -> None:
+    CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
+    body = ["# G502 thumb-button launcher", "#"]
+    body += [f"{k}={cfg[k]}" for k in DEFAULTS]
+    tmp = CONF_PATH.with_suffix(".conf.tmp")
+    tmp.write_text("\n".join(body) + "\n")
+    tmp.replace(CONF_PATH)
+
+
+def find_mouse() -> evdev.InputDevice | None:
+    """The G502 HID mouse node: left click present, no keyboard keys."""
+    try:
+        paths = sorted(evdev.list_devices())
+    except OSError as exc:
+        log(f"cannot enumerate input devices: {exc}")
+        return None
+    for path in paths:
+        try:
+            dev = evdev.InputDevice(path)
+        except OSError:
+            continue
+        try:
+            if (
+                dev.info.vendor == VENDOR
+                and dev.info.product == PRODUCT
+                and "mouse" in dev.name.lower()
+                and ecodes.BTN_LEFT
+                in dev.capabilities(absinfo=False).get(ecodes.EV_KEY, [])
+            ):
+                return dev
+        except OSError:
+            pass
+        dev.close()
+    return None
+
+
+def spawn(command: str) -> None:
+    argv = shlex.split(os.path.expandvars(os.path.expanduser(command)))
+    if not argv:
+        log("COMMAND is empty")
+        return
+    try:
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        log(f"cannot launch {argv[0]}: {exc}")
+    else:
+        log(f"launched {' '.join(argv)}")
+
+
+def restart_unit() -> None:
+    subprocess.run(
+        ["systemctl", "--user", "restart", UNIT],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def take_lock():
+    """Only one listener may own the button; a second instance exits."""
+    CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(CONF_PATH.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def run(cfg: dict[str, str]) -> int:
+    lock = take_lock()
+    if lock is None:
+        log("another listener is already running")
+        return 0
+
+    # Launched terminals are never waited on, so let the kernel reap them
+    # instead of accumulating one zombie per closed window. Signal handlers
+    # only exist in the main thread, which is where the unit runs.
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+    mode = cfg["MODE"].strip().lower()
+    if mode not in ("read", "grab"):
+        log(f"unknown MODE={mode!r}; falling back to read")
+        mode = "read"
+    debounce = max(0.0, number(cfg, "DEBOUNCE_MS", 600.0) / 1000.0)
+
+    button = cfg["BUTTON"].strip().upper()
+    target = None if button == AUTO else button
+    if target is not None and target not in _KEY_CODES:
+        log(f"BUTTON={target} is not a known input key name; relearning")
+        target = None
+    learn_until = 0.0
+    if target is None:
+        window = number(cfg, "LEARN_SECONDS", 0.0)
+        # An unbound daemon waits indefinitely: expiring silently would leave
+        # the button dead until someone re-ran `learn` by hand.
+        learn_until = time.monotonic() + window if window > 0 else float("inf")
+        log("no BUTTON configured: press the thumb button once to bind it")
+
+    last_fire = 0.0
+    dev = None
+    relay = None
+    while True:
+        if dev is None:
+            dev = find_mouse()
+            if dev is None:
+                time.sleep(2.0)
+                continue
+            log(f"listening on {dev.path} ({dev.name})")
+            if mode == "grab":
+                try:
+                    dev.grab()
+                    relay = evdev.UInput.from_device(dev, name=f"{dev.name} (relay)")
+                except OSError as exc:
+                    log(f"grab mode unavailable ({exc}); continuing read-only")
+                    relay = None
+                    # Never leave the device grabbed without a relay: that
+                    # would swallow every mouse event.
+                    try:
+                        dev.ungrab()
+                    except OSError:
+                        pass
+        try:
+            for event in dev.read_loop():
+                name = key_name(event.code) if event.type == ecodes.EV_KEY else ""
+                swallow = False
+                if target is None:
+                    if (
+                        event.type == ecodes.EV_KEY
+                        and event.value == 1
+                        and name not in PRIMARY
+                        and time.monotonic() < learn_until
+                    ):
+                        target = name
+                        cfg["BUTTON"] = name
+                        save_config(cfg)
+                        log(f"learned {name}; persisted")
+                        # The binding press counts as the first activation.
+                        spawn(cfg["COMMAND"])
+                        last_fire = time.monotonic()
+                        continue
+                elif name == target:
+                    swallow = True
+                    if event.value == 1:
+                        now = time.monotonic()
+                        if now - last_fire >= debounce:
+                            last_fire = now
+                            spawn(cfg["COMMAND"])
+                if relay is not None and not swallow:
+                    relay.write_event(event)
+        except OSError as exc:
+            # Unplug, suspend or reset: rescan instead of exiting.
+            log(f"device read failed ({exc}); rescanning")
+            if relay is not None:
+                relay.close()
+                relay = None
+            try:
+                dev.close()
+            except OSError:
+                pass
+            dev = None
+            time.sleep(2.0)
+
+
+def learn(cfg: dict[str, str], seconds: float, restart: bool) -> int:
+    dev = find_mouse()
+    if dev is None:
+        log("G502 mouse not found")
+        return 1
+    log(f"press the button to bind within {seconds:g}s")
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            log("timed out; nothing captured")
+            return 1
+        ready, _, _ = select.select([dev.fd], [], [], remaining)
+        if not ready:
+            continue
+        for event in dev.read():
+            if event.type != ecodes.EV_KEY or event.value != 1:
+                continue
+            name = key_name(event.code)
+            if name in PRIMARY:
+                continue
+            cfg["BUTTON"] = name
+            save_config(cfg)
+            log(f"bound {name} -> {cfg['COMMAND']}")
+            if restart:
+                restart_unit()
+            return 0
+
+
+def show(cfg: dict[str, str]) -> int:
+    print(f"config:  {CONF_PATH}")
+    for key in DEFAULTS:
+        print(f"  {key}={cfg[key]}")
+    dev = find_mouse()
+    print(f"device:  {dev.path + ' (' + dev.name + ')' if dev else 'not found'}")
+    if dev is not None:
+        dev.close()
+    state = subprocess.run(
+        ["systemctl", "--user", "is-active", UNIT],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    print(f"service: {state or 'unknown'}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("run", help="listen for the configured button (daemon)")
+
+    p_learn = sub.add_parser("learn", help="bind the next button press")
+    p_learn.add_argument("--seconds", type=float, default=30.0)
+    p_learn.add_argument("--no-restart", action="store_true")
+
+    p_set = sub.add_parser("set", help="write config values")
+    p_set.add_argument("--button")
+    p_set.add_argument("--command")
+    p_set.add_argument("--mode", choices=("read", "grab"))
+
+    sub.add_parser("show", help="show config, device and service state")
+
+    args = parser.parse_args(argv)
+    cfg = load_config()
+
+    if args.cmd == "run":
+        try:
+            return run(cfg)
+        except KeyboardInterrupt:
+            return 0
+    if args.cmd == "learn":
+        return learn(cfg, args.seconds, not args.no_restart)
+    if args.cmd == "show":
+        return show(cfg)
+    if args.cmd == "set":
+        if args.button:
+            cfg["BUTTON"] = args.button.upper()
+        if args.command:
+            cfg["COMMAND"] = args.command
+        if args.mode:
+            cfg["MODE"] = args.mode
+        save_config(cfg)
+        log(f"wrote {CONF_PATH}")
+        restart_unit()
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

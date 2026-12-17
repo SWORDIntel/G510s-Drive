@@ -1,0 +1,42 @@
+source_id,title,url,review_date,evidence_type,review_status,git_blob_sha,note
+S01,G502 HERO device definition,https://github.com/libratbag/libratbag/blob/master/data/devices/logitech-g502-hero.device,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S02,Official G502 HERO specification,https://support.logi.com/hc/en-us/articles/360023303534-Specification-G502-HERO-Gaming-Mouse,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S03,Official setup guide PDF,https://www.logitech.com/assets/65517/5/g502-hero.pdf,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S04,Logitech-authored specification sheet PDF,https://static.pcrichard.com/docs/910-005469_Specifications-Sheet_01.pdf,2026-12-16,manufacturer-authored documentation,inspected in research,,Logitech-authored PDF hosted by a retailer.
+S05,Official product page,https://www.logitechg.com/en-gb/shop/p/g502-hero-gaming-mouse,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S06,Firmware 127.1.7 release note,https://support.logi.com/hc/en-us/articles/360025289793-G502-HERO-Gaming-Mouse-Firmware-Update,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S07,Official HID++ framing,https://github.com/Logitech/cpg-docs/blob/master/hidpp20/README.rst,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S08,C08B device feature dump,https://github.com/pwr-Solaar/Solaar/blob/master/docs/devices/G502%20SE%20Hero%20Gaming%20Mouse%20C08B.txt,2026-12-16,published device observation or discussion,inspected in research,,
+S09,HERO 25K upgrade announcement,https://www.logitech.com/blog/2020/09/15/logitech-g-introduces-hero-25k-sensor-the-industrys-highest-performing-dpi-offering/,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S10,HID++ feature implementation,https://github.com/libratbag/libratbag/blob/master/src/hidpp20.c,2026-12-16,upstream implementation or project documentation,inspected in research,52c65ee769f791b64655d87244e34726467ebc9e,
+S11,HID++ feature structures and APIs,https://github.com/libratbag/libratbag/blob/master/src/hidpp20.h,2026-12-16,upstream implementation or project documentation,inspected in research,262ca4cf79de3968048b87d17852b4e7945c7fb2,
+S12,libratbag device driver integration,https://github.com/libratbag/libratbag/blob/master/src/driver-hidpp20.c,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S13,HID++ hidraw transport,https://github.com/libratbag/libratbag/blob/master/src/hidpp-generic.c,2026-12-16,upstream implementation or project documentation,inspected in research,1145611c63b2963604883466f9cef3a87c4a5073,
+S14,C08B mode and wire-trace discussion,https://github.com/pwr-Solaar/Solaar/issues/2313,2026-12-16,published device observation or discussion,inspected in research,,
+S15,C++ HID++ library and tools,https://github.com/cvuchener/hidpp,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S16,Profile XML/tool format documentation,https://github.com/cvuchener/hidpp/blob/master/profile_format.md,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S17,G502-oriented onboard-memory utility,https://github.com/lexr1/omm.py,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S18,libratbag licence,https://github.com/libratbag/libratbag/blob/master/COPYING,2026-12-16,licence declaration,inspected in research,dab1943e4e98cd20fca037982ab1fd35e73f7ee5,
+S19,Solaar licence,https://github.com/pwr-Solaar/Solaar/blob/master/COPYRIGHT,2026-12-16,licence declaration,inspected in research,f249fb6d67e0d3f7a38de800ad03a9c3289309b2,
+S20,Button observation and temporary mapping interface,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/IMouseButtonSpy.h,2026-12-16,upstream implementation or project documentation,inspected in research,a4a14d024dd3147b2daa933d62f6c26cd1ade9da,
+S21,Onboard profile protocol interface,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/IOnboardProfiles.h,2026-12-16,upstream implementation or project documentation,inspected in research,2a5c228ccf90d673d9dca0b3fe6a33af6aacde35,
+S22,C08B USB descriptor and feature observations,https://github.com/AprilNEA/OpenLogi/issues/392,2026-12-16,published device observation or discussion,inspected in research,,USB configuration descriptors available; actual HID report-descriptor bytes unavailable.
+S23,Official root discovery and version protocol,https://github.com/Logitech/cpg-docs/blob/master/hidpp20/features/0x0000-IRoot.rst,2026-12-16,manufacturer-authored documentation,inspected in research,84729274638772efae4b612a4dd4bbb39eaf4e83,
+S24,C08B button-spy firsthand investigation,https://github.com/libratbag/libratbag/issues/1831,2026-12-16,published device observation or discussion,inspected in research,,Firsthand report with inferred function names; broad EVIOCGRAB claim not adopted.
+S25,Binary profile parser types,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/ProfileFormat.h,2026-12-16,upstream implementation or project documentation,inspected in research,49d15ce76b0230a3657e2e776e09a9447f81f42a,
+S26,Macro parser types,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/MacroFormat.h,2026-12-16,upstream implementation or project documentation,inspected in research,06171010ae21df727c075f8ee21f3607cf56a988,
+S27,Linux HIDRAW API,https://docs.kernel.org/hid/hidraw.html,2026-12-16,standards or platform documentation,inspected in research,,
+S28,Linux HID report descriptors and tooling,https://kernel.org/doc/html/latest/hid/hidintro.html,2026-12-16,standards or platform documentation,inspected in research,,
+S29,HIDAPI,https://github.com/libusb/hidapi,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S30,HIDAPI licence options,https://github.com/libusb/hidapi/blob/master/LICENSE.txt,2026-12-16,licence declaration,inspected in research,e1676d4c42d6d58af863c64fbe02e88186f6cae3,
+S31,Active-profile INDEX_OFFSET quirk,https://github.com/libratbag/libratbag/pull/1799/files,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S32,Community sensor-level HERO research,https://github.com/you-wouldnt-reverse-engineer-a-rat/hero-re,2026-12-16,upstream implementation or project documentation,inspected in research,,Sensor-level research with G305 provenance; not a verified G502 HERO 25K datasheet.
+S33,Official SDK overview,https://www.logitechg.com/en-gb/programs/partner-developer-lab,2026-12-16,manufacturer-authored documentation,inspected in research,,
+S34,USB-IF HID standards,https://www.usb.org/hid,2026-12-16,standards or platform documentation,inspected in research,,
+S35,Related G502 discussion; C07D descriptor is not C08B evidence,https://github.com/pwr-Solaar/Solaar/issues/1183,2026-12-16,published device observation or discussion,inspected in research,,Relevant decoded descriptors belong to c07d; excluded as C08B descriptor evidence.
+S36,Linux USB capture,https://docs.kernel.org/usb/usbmon.html,2026-12-16,standards or platform documentation,inspected in research,,
+S37,Windows USB capture,https://github.com/desowin/usbpcap,2026-12-16,upstream implementation or project documentation,inspected in research,,
+S38,Compiled G502 HERO protocol source map,https://github.com/Ahmedxsaad/g502-hub/blob/main/docs/protocol.md,2026-12-16,compiled source map,indexed content inspected; primary links used for conclusions,,Mixed provenance; do not treat all claims as hardware-validated.
+S39,Binary profile parser implementation,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/ProfileFormat.cpp,2026-12-16,upstream implementation or project documentation,inspected in research,7252dbda352d0003dc9ff7911bbff59cff598bbf,
+S40,Button observation implementation,https://github.com/cvuchener/hidpp/blob/master/src/libhidpp/hidpp20/IMouseButtonSpy.cpp,2026-12-16,upstream implementation or project documentation,inspected in research,14a9f7fb6a2ff28f8776bb9ff566cb7ff3ef7da3,
+S41,Solaar capability and setting decoders,https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/settings_templates.py,2026-12-16,upstream implementation or project documentation,inspected in research,a3891b35efac655f04c7430d2e9aa7b70c9f1a44,

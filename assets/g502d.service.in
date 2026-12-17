@@ -1,0 +1,14 @@
+[Unit]
+Description=G502 HERO Rust HID++ owner and G510 LCD companion
+After=g510-status.service
+
+[Service]
+Type=simple
+# The packaged G510 system daemon serves /tmp; override G510_SOCKET for another installation.
+Environment=G510_SOCKET=/tmp/g510d.sock
+ExecStart=@@PREFIX@@/bin/g502d
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

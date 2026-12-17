@@ -1,13 +1,18 @@
 [Unit]
-Description=Logitech G510 C++ Control Deck watchdog
+Description=Logitech G510 C++ Control Deck launcher
 After=graphical-session.target g510-status.service
-Wants=graphical-session.target
+Wants=graphical-session.target g510-status.service
+# Closing the deck is final; only a failing launcher is retried, and only
+# within this limit so a broken install cannot restart-storm.
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=simple
+Environment=G510_SOCKET=/tmp/g510d.sock
 ExecStart=@@PREFIX@@/bin/g510deck-watchdog
-Restart=always
-RestartSec=3
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=default.target

@@ -132,7 +132,7 @@ if [[ -d "$REPO_ROOT/deck-cpp" ]]; then
 fi
 
 # Verify binaries
-for b in g510d g510ctl; do
+for b in g510d g510ctl g502ctl g502d; do
     if [[ ! -f "$REPO_ROOT/target/release/$b" ]]; then
         echo "[-] Error: Missing required binary: $REPO_ROOT/target/release/$b" >&2
         exit 1
@@ -166,54 +166,27 @@ mkdir -p "$STAGING_DIR/usr/share/doc/$PKG_NAME"
 # Copy & strip binaries
 install -m 0755 "$REPO_ROOT/target/release/g510d" "$STAGING_DIR/usr/bin/g510d"
 install -m 0755 "$REPO_ROOT/target/release/g510ctl" "$STAGING_DIR/usr/bin/g510ctl"
+install -m 0755 "$REPO_ROOT/target/release/g502ctl" "$STAGING_DIR/usr/bin/g502ctl"
+install -m 0755 "$REPO_ROOT/target/release/g502d" "$STAGING_DIR/usr/bin/g502d"
 install -m 0755 "$REPO_ROOT/deck-cpp/build/g510deck-cpp" "$STAGING_DIR/usr/bin/g510deck-cpp"
 install -m 0755 "$REPO_ROOT/tools/g510-launch-deck-cpp" "$STAGING_DIR/usr/bin/g510-launch-deck-cpp"
 install -m 0755 "$REPO_ROOT/tools/g510deck-watchdog" "$STAGING_DIR/usr/bin/g510deck-watchdog"
 install -d "$STAGING_DIR/usr/lib/systemd/user"
 sed 's|@@PREFIX@@|/usr|g' "$REPO_ROOT/assets/g510deck-watchdog.service" \
     > "$STAGING_DIR/usr/lib/systemd/user/g510deck-watchdog.service"
+sed 's|@@PREFIX@@|/usr|g' "$REPO_ROOT/assets/g510-status.user.service" \
+    > "$STAGING_DIR/usr/lib/systemd/user/g510-status.service"
+sed 's|@@PREFIX@@|/usr|g' "$REPO_ROOT/assets/g502d.service.in" \
+    > "$STAGING_DIR/usr/lib/systemd/user/g502d.service"
 if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded "$STAGING_DIR/usr/bin/g510d" "$STAGING_DIR/usr/bin/g510ctl" "$STAGING_DIR/usr/bin/g510deck-cpp"
+    strip --strip-unneeded "$STAGING_DIR/usr/bin/g510d" "$STAGING_DIR/usr/bin/g510ctl" "$STAGING_DIR/usr/bin/g502ctl" "$STAGING_DIR/usr/bin/g502d" "$STAGING_DIR/usr/bin/g510deck-cpp"
 fi
 
 # Copy udev rules
 install -m 0644 "$REPO_ROOT/assets/70-logitech-g510.rules" "$STAGING_DIR/usr/lib/udev/rules.d/70-logitech-g510.rules"
 
-# Systemd system service unit
-cat <<'EOF' > "$STAGING_DIR/usr/lib/systemd/system/g510-status.service"
-[Unit]
-Description=Logitech G510 Keyboard & LCD Native Daemon
-After=multi-user.target systemd-udevd.service
-Wants=multi-user.target
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/g510d --interval 1.0
-Restart=always
-RestartSec=3
-TimeoutStopSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Systemd user service unit
-cat <<'EOF' > "$STAGING_DIR/usr/lib/systemd/user/g510-status.service"
-[Unit]
-Description=Logitech G510 Keyboard & LCD Native Daemon
-After=default.target
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/g510d --interval 1.0
-Restart=always
-RestartSec=3
-TimeoutStopSec=3
-
-[Install]
-WantedBy=default.target
-EOF
-
+# Systemd: the G510 backend is the user-session service above; the old system
+# g510-status.service is retired (disabled in postinst if present).
 # Desktop entry
 # The C++ deck replaces the legacy Rust TUI; Rust TUI source is retained behind an opt-in feature.
 install -m 0644 "$REPO_ROOT/assets/g510deck-cpp.desktop" "$STAGING_DIR/usr/share/applications/g510deck-cpp.desktop"
@@ -364,7 +337,7 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $ARCH
-Depends: libc6 (>= 2.34), systemd, udev, hicolor-icon-theme
+Depends: libc6 (>= 2.34), libsystemd0, systemd, udev, hicolor-icon-theme
 Recommends: playerctl, python3
 Maintainer: SWORDIntel Team <dev@swordintel.org>
 Installed-Size: $INSTALLED_SIZE
@@ -396,11 +369,12 @@ case "$1" in
             gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
         fi
 
-        # Reload systemd
+        # Reload systemd and retire the legacy system-level autostart. The C++
+        # deck watchdog pulls in the disabled user-session backend on demand.
         if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload || true
-            systemctl enable g510-status.service || true
-            systemctl restart g510-status.service || true
+            systemctl disable --now g510-status.service 2>/dev/null || true
+            systemctl disable --now g510-watchdog.timer 2>/dev/null || true
         fi
         ;;
 esac

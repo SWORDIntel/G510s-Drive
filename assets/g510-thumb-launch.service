@@ -1,0 +1,15 @@
+[Unit]
+Description=Logitech G502 thumb-button launcher
+After=graphical-session.target
+Wants=graphical-session.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+ExecStart=@@PREFIX@@/bin/g502-thumb-launch run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

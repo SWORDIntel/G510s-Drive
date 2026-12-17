@@ -20,6 +20,8 @@ License: MIT
 import glob
 import os
 import struct
+import socket
+import subprocess
 import time
 
 FEATURE_COLOR_LED_EFFECTS = 0x8070
@@ -36,6 +38,27 @@ LED_MODE_ON = 0x0002
 
 class G502LedError(Exception):
     pass
+
+
+def _check_owner():
+    owner = f"/run/user/{os.getuid()}/g502d.sock"
+    if os.path.exists(owner):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(0.2)
+            try:
+                client.connect(owner)
+            except OSError:
+                pass  # stale socket; still check managed unit state
+            else:
+                raise G502LedError("G502 HID++ owned by g502d; use its Unix socket")
+    # During a daemon restart there may be no socket. Do not reactivate a legacy writer.
+    try:
+        enabled = subprocess.run(["systemctl", "--user", "is-enabled", "g502d.service"],
+                                 capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        enabled = "unknown"
+    if enabled not in ("disabled", "masked"):
+        raise G502LedError("g502d state is managed or unknown; refusing legacy HID++")
 
 
 def _read_response(fd, size, timeout=0.3):
@@ -61,6 +84,7 @@ def discover():
     """Return (hidraw_node, feature_8070_idx, feature_1300_idx) for a
     G502 c08b. Both features are needed: 0x8070 for RGB colors and
     0x1300 to hold software ownership of the DPI status LEDs."""
+    _check_owner()
     for node in sorted(glob.glob("/dev/hidraw*")):
         syspath = f"/sys/class/hidraw/{os.path.basename(node)}/device"
         try:
@@ -105,6 +129,7 @@ class G502Led:
         self._fd = None
 
     def open(self):
+        _check_owner()
         self._fd = os.open(self.node, os.O_RDWR)
 
     def _reopen(self):
@@ -124,6 +149,7 @@ class G502Led:
         self.open()
 
     def _short(self, feature_idx, cmd, params=()):
+        _check_owner()
         for attempt in (0, 1):
             try:
                 msg = bytes([0x10, 0xFF, feature_idx, cmd]) + bytes(params)
@@ -136,6 +162,7 @@ class G502Led:
                 raise
 
     def _long(self, feature_idx, cmd, params=b""):
+        _check_owner()
         for attempt in (0, 1):
             try:
                 msg = bytes([0x11, 0xFF, feature_idx, cmd]) + params
@@ -161,6 +188,7 @@ class G502Led:
                 raise G502LedError(f"zone {z}: device error {resp[6]}")
 
     def _long_raw(self, msg):
+        _check_owner()
         for attempt in (0, 1):
             try:
                 os.write(self._fd, msg.ljust(20, b"\x00")[:20])

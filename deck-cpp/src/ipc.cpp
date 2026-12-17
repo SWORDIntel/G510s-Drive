@@ -27,7 +27,11 @@ std::string socket_path() {
     }
     auto dir = fs::path("/run/user") / std::to_string(getuid());
     std::error_code ec;
-    return fs::is_directory(dir, ec) ? (dir / "g510d.sock").string() : "/tmp/g510d.sock";
+    if (fs::is_directory(dir, ec)) {
+        auto run_socket = dir / "g510d.sock";
+        if (fs::exists(run_socket, ec)) return run_socket.string();
+    }
+    return "/tmp/g510d.sock";
 }
 
 void wait_ready(int fd, short event, Clock::time_point deadline) {

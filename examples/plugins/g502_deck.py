@@ -175,10 +175,8 @@ class G502DeckPlugin:
         if kbd_rgb is None or kbd_rgb == self.last_synced_rgb:
             return
 
-        # Live path: HID++ 0x8070 SET_ZONE_EFFECT applies instantly and
-        # drives both the logo (zone 0) and DPI bars (zone 1). The ratbagd
-        # onboard-profile route is ACKed by the G502 SE but only shown after
-        # a profile reload/replug.
+        # HID++ 0x8070 applies instantly to both zones. Do not mirror every
+        # keyboard-color change into flash through HID++ or ratbagd.
         try:
             if self.g502 is None:
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -186,25 +184,13 @@ class G502DeckPlugin:
                 self.g502 = G502Led()
                 self.g502.open()
             # self-heals fd loss after device re-enumeration
-            self.g502.set_color(*kbd_rgb, persist=True)
-            # keep the DPI status LEDs software-owned + lit so the bars
-            # follow the synced color instead of firmware flash-on-change
+            self.g502.set_color(*kbd_rgb, persist=False)
+            # Keep the DPI status LEDs software-owned + lit.
             self.g502.ensure_dpi_led_on()
-        except Exception as e:
-            sys.stderr.write(f"[g502_deck] RGB sync error: {e}\n")
-            self.g502 = None  # force re-init next round
-            return
-
-        try:
-            # Keep onboard profiles consistent for profile switches
-            for p in mouse.profiles:
-                for led in p.leds:
-                    led.mode = self.ratbag_mod.RatbagdLed.Mode.ON
-                    led.color = kbd_rgb
-            mouse.commit()
             self.last_synced_rgb = kbd_rgb
         except Exception as e:
             sys.stderr.write(f"[g502_deck] RGB sync error: {e}\n")
+            self.g502 = None  # force re-init next round
 
     def cycle_dpi(self, mouse):
         """L3 Handler: Cycle to next DPI resolution stage."""
@@ -278,12 +264,8 @@ class G502DeckPlugin:
             for p in mouse.profiles:
                 p._active = (p.index == next_p.index)
 
-            # Ensure RGB stays synced on new profile
-            if self.rgb_sync and self.last_synced_rgb:
-                for led in next_p.leds:
-                    led.mode = self.ratbag_mod.RatbagdLed.Mode.ON
-                    led.color = self.last_synced_rgb
-                mouse.commit()
+            # Reapply keyboard RGB in RAM on the next sync tick after profile reload.
+            self.last_synced_rgb = None
 
             rate = next_p.report_rate
             send_ipc({

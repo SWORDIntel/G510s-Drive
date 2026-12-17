@@ -22,6 +22,8 @@ import argparse
 import colorsys
 import os
 import signal
+import socket
+import json
 import subprocess
 import sys
 import time
@@ -45,9 +47,66 @@ def _sigterm(signum, frame):
     _running = False
 
 
-def load_g502():
-    """Live LED control via HID++ 0x8070 (applies instantly)."""
+class OwnerLed:
+    """Route mouse colors through the single Rust HID++ owner, never open hidraw."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def set_color(self, r, g, b, persist=False):
+        if persist:
+            print("[rainbow] G502 final color is RAM-only under g502d", file=sys.stderr)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(3.0)
+            client.connect(self.path)
+            client.sendall((json.dumps({"cmd": "set_rgb", "rgb": [r, g, b]}) + "\n").encode())
+            reply = b""
+            while not reply.endswith(b"\n") and len(reply) < 2048:
+                chunk = client.recv(2048)
+                if not chunk:
+                    break
+                reply += chunk
+        result = json.loads(reply)
+        if not result.get("ok"):
+            raise RuntimeError(result.get("error", "G502 owner rejected color"))
+
+    def ensure_dpi_led_on(self):
+        pass  # g502d owns and periodically refreshes the indicator
+
+    def close(self):
+        pass
+
+
+def owner_socket():
+    path = f"/run/user/{os.getuid()}/g502d.sock"
+    if os.path.exists(path):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(1.0)
+            client.connect(path)
+        return path
+    return None
+
+
+def owner_managed():
+    """Do not resurrect a legacy mouse writer during a managed-owner restart."""
     try:
+        result = subprocess.run(
+            ["systemctl", "--user", "is-enabled", "g502d.service"],
+            capture_output=True, text=True, timeout=2,
+        )
+        return result.stdout.strip() not in ("disabled", "masked")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+def load_g502():
+    """Live LED control via the Rust owner, or legacy 0x8070 before cutover."""
+    try:
+        path = owner_socket()
+        if path:
+            return OwnerLed(path)
+        if owner_managed():
+            raise RuntimeError("g502d is enabled but unavailable; refusing direct hidraw fallback")
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from g502_hid import G502Led
         led = G502Led()
@@ -61,6 +120,8 @@ def load_g502():
 def load_ratbag():
     """Fallback: ratbagd onboard-profile painting (persists, but the G502 SE
     only shows it after a replug/profile reload)."""
+    if owner_managed():
+        return None, None, None
     try:
         from importlib.machinery import SourceFileLoader
         mod = SourceFileLoader("ratbagctl", "/usr/bin/ratbagctl").load_module()
@@ -118,7 +179,7 @@ def main():
     signal.signal(signal.SIGINT, _sigterm)
 
     g502 = None if args.no_mouse else load_g502()
-    mod, rb, mouse = (None, None, None) if args.no_mouse else load_ratbag()
+    mod, rb, mouse = (None, None, None) if args.no_mouse or isinstance(g502, OwnerLed) else load_ratbag()
     if g502 is not None:
         try:
             g502.ensure_dpi_led_on()  # software-own + light the DPI bars

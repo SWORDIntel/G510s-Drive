@@ -1,17 +1,27 @@
 # Complete G510/G510s controls on Debian 13
 
-Target: Logitech USB IDs `046d:c22d` or `046d:c22e`; Linux 7.0.14-22-pve.
+Target: Logitech USB IDs `046d:c22d` or `046d:c22e`; Linux 7.0.14-x-pve.
 The G510 has one shared RGB keyboard zone. The Linux `hid-lg-g15` driver implements G1-G18, M1-M3, MR, L1-L5, and LED class devices natively. No DKMS module is required.
 
 ---
 
-## 1. Native Rust Suite & Installation
+## 1. Native C++ Backend, Control Deck & Installation
 
-The modern driver stack is written in native Rust (`g510d` and `g510ctl`):
+The modern driver stack runs in the native C++ `g510deck-cpp` binary: the FTXUI control deck, plus the headless backend service (`g510deck-cpp --service`) that replaces the legacy Rust `g510d` daemon (LCD, RGB, macros, consumer-control evdev, and IPC). `g510ctl` remains available as the CLI utility.
 
 ```bash
-cargo build --release
-sudo install -m 755 target/release/g510d target/release/g510ctl /usr/local/bin/
+# Build and test the C++ deck + backend
+cmake -S deck-cpp -B deck-cpp/build -DCMAKE_BUILD_TYPE=Release
+cmake --build deck-cpp/build -j30
+./deck-cpp/build/backend_selftest
+./deck-cpp/build/ipc_selftest
+sudo install -m 755 deck-cpp/build/g510deck-cpp /usr/local/bin/
+
+# Or install everything: binaries, udev rules, user units, desktop entries
+./install.sh
+
+# Optional legacy Rust fallback
+cargo build --release --bin g510d --bin g510ctl
 cargo test --release
 ```
 
@@ -59,7 +69,7 @@ g510ctl profile 2
 g510ctl profile 3
 ```
 
-When `g510d` is running, pressing the physical **M1**, **M2**, or **M3** keys automatically switches the active macro map, updates the profile LED, switches the keyboard backlight theme (`#00dc00`, `#dc0000`, `#0000dc`), and renders an LCD toast confirmation.
+When the backend service is running (`g510deck-cpp --service`, or the legacy Rust `g510d` fallback), pressing the physical **M1**, **M2**, or **M3** keys automatically switches the active macro map, updates the profile LED, switches the keyboard backlight theme (`#00dc00`, `#dc0000`, `#0000dc`), and renders an LCD toast confirmation.
 
 ### 54-Key Macro Configuration
 
@@ -92,6 +102,16 @@ Configuration is stored in `~/.config/g510s-drive/config.json` (mode `0600`):
 Actions:
 - `keys`: Injects key chords natively via `/dev/uinput` (no root required).
 - `exec`: Spawns explicit binary argument arrays as the logged-in user.
+
+### G6 / Terminal Launcher Binding
+
+G-key actions are stored per-user in `~/.config/g510s-drive/config.json`; the repository defaults are demo actions rather than a terminal launcher. **You will want to rebind G6 to your own terminal** in each profile you use, for example:
+
+```json
+"G6": {"type": "exec", "argv": ["/home/john/.local/bin/arxant-terminal-launcher", "launch"]}
+```
+
+Replace the command with your terminal (`x-terminal-emulator`, `konsole`, `alacritty`, etc.). On the reference workstation G6 launches ARXANT Terminal in `M1`/`M2`/`M3`; the G502 thumb/F13 terminal launch was unbound (`~/.config/hax/xbindkeysrc` keeps only the Ctrl+Shift voice binding; the optional `g510-thumb-launch.service` is installed disabled with an empty `COMMAND` in `~/.config/g510/g502-thumb-launch.conf`).
 
 ### On-the-Fly Recording via MR Key
 
@@ -139,13 +159,29 @@ The dedicated mute keys synchronize directly with PipeWire / PulseAudio:
 
 ---
 
-## 6. Persistent Boot Service
+## 6. Backend Service (User Session)
 
-To start the daemon on boot and keep it running continuously:
+The C++ backend runs in the systemd **user** session, not as a system boot service:
 
 ```bash
-sudo systemctl enable --now g510-status.service
-systemctl status g510-status.service
+# Intentionally disabled in default.target; pulled in on demand by g510deck-watchdog.service
+systemctl --user status g510-status.service
+systemctl --user start g510-status.service
 ```
 
-The daemon uses kernel `hidraw` Output Report 3 directly on `/dev/g510-lcd`. The kernel driver `hid-lg-g15` is never unbound or detached, ensuring 100% stable typing and zero latency.
+- `~/.config/systemd/user/g510-status.service` runs `/usr/local/bin/g510deck-cpp --service --interval 1.0` with `Environment=G510_SOCKET=/tmp/g510d.sock`.
+- `g510deck-watchdog.service` (enabled at login) declares `Wants=g510-status.service` and launches the visible C++ deck.
+- The legacy system units `g510-status.service` and `g510-watchdog.timer` are disabled/retired by `install.sh` and `tools/build-deb.sh`; the Rust `g510d` binary remains only as a compatibility fallback.
+- Clients and plugins should resolve the socket via `G510_SOCKET`, then `/run/user/<uid>/g510d.sock` if present, otherwise `/tmp/g510d.sock`.
+
+The backend uses kernel `hidraw` Output Report 3 directly on `/dev/g510-lcd`. The kernel driver `hid-lg-g15` is never unbound or detached, ensuring 100% stable typing and zero latency.
+
+## 7. C++ Backend Architecture
+
+`deck-cpp/src/backend/` ports the Rust daemon into the deck binary:
+- LCD: `framebuffer`, `font6x10` (embedded-graphics ASCII font), `render`, `transport` (`hidraw` Output Report 3).
+- Hardware: `leds` (sysfs RGB/power-on/profile LEDs), `alerts` (flash/pulse), `audio` (`pactl` mic/sink mute), `telemetry` (CPU, RAM, temperature, network, security, MPRIS, agent status).
+- Input: `events` (G510 gaming keys, consumer-control exclusive grab) and `macros` (config JSON, `keys`/`exec`/recorded actions, `/dev/uinput` injector).
+- Service: `ipc_server` (JSON-lines socket API compatible with existing plugins/`g502d`/`g510ctl`) and `service` (carousel loop, file-based IPC fallbacks, systemd watchdog notification).
+
+The IPC `get_status` response keeps the legacy `"daemon": "g510d"` and `"version": "0.2.0"` fields for backward compatibility.
