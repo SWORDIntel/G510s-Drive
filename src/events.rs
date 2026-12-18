@@ -93,11 +93,17 @@ pub fn is_g510_consumer_device(device: &Device) -> bool {
     if input_id.vendor() != USB_VENDOR || !USB_PRODUCTS.contains(&input_id.product()) {
         return false;
     }
-    // Match the actual volume controls rather than relying on a kernel-provided
-    // interface name, which can vary across kernel/driver versions.
-    device
-        .supported_keys()
-        .is_some_and(|keys| keys.contains(KeyCode::new(114)) && keys.contains(KeyCode::new(115)))
+    // Match the dedicated Consumer Control interface (KEY_VOLUMEDOWN=114,
+    // KEY_VOLUMEUP=115) while rejecting the primary typing keyboard interface,
+    // which also advertises volume keys and would lose all typing input if
+    // grabbed with EVIOCGRAB.
+    device.supported_keys().is_some_and(|keys| {
+        keys.contains(KeyCode::new(114))
+            && keys.contains(KeyCode::new(115))
+            && !keys.contains(KeyCode::KEY_A)
+            && !keys.contains(KeyCode::KEY_ENTER)
+            && !keys.contains(KeyCode::KEY_SPACE)
+    })
 }
 
 pub fn find_consumer_device() -> io::Result<(PathBuf, Device)> {

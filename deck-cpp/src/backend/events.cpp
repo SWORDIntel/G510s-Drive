@@ -183,8 +183,14 @@ std::optional<InputDevice> find_gaming_device() {
 }
 
 std::optional<InputDevice> find_consumer_device() {
+    // Match the dedicated Consumer Control interface (KEY_VOLUMEDOWN=114,
+    // KEY_VOLUMEUP=115) while explicitly rejecting the primary typing keyboard
+    // interface, which also advertises volume keys and would lose all typing
+    // input if grabbed with EVIOCGRAB.
     return find_device([](const unsigned long* bits) {
-        return test_bit(bits, 114) && test_bit(bits, 115);
+        return test_bit(bits, KEY_VOLUMEDOWN) && test_bit(bits, KEY_VOLUMEUP) &&
+               !test_bit(bits, KEY_A) && !test_bit(bits, KEY_ENTER) &&
+               !test_bit(bits, KEY_SPACE);
     });
 }
 
