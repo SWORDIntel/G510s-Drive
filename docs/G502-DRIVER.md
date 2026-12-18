@@ -1,5 +1,7 @@
 # G502 HERO driver status
 
+> Current button/profile map: [CONTROLS-DIAGRAM.md](CONTROLS-DIAGRAM.md).
+
 `g502ctl` is the Linux hidraw/HID++ userspace control path for the wired G502 HERO/SE HERO
 (`046d:c08b`). The kernel remains responsible for normal pointer input. Discovery selects the
 vendor HID++ interface, not the boot mouse. The experimental `g502d` owner serializes live HID++

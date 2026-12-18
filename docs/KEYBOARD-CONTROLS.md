@@ -1,5 +1,7 @@
 # Complete G510/G510s controls on Debian 13
 
+> Current workstation macro-key and mouse-button diagram: [CONTROLS-DIAGRAM.md](CONTROLS-DIAGRAM.md).
+
 Target: Logitech USB IDs `046d:c22d` or `046d:c22e`; Linux 7.0.14-x-pve.
 The G510 has one shared RGB keyboard zone. The Linux `hid-lg-g15` driver implements G1-G18, M1-M3, MR, L1-L5, and LED class devices natively. No DKMS module is required.
 

@@ -81,7 +81,9 @@ disabling a second onboard profile with a one-flag directory update (`enable-spa
 `disable-spare-profile`), and copying one button binding from the active profile to the spare
 (`copy-binding-to-spare`). General profile/firmware
 flashing is still intentionally not exposed. See
-[G502 driver status and limitations](docs/G502-DRIVER.md) before use.
+[G502 driver status and limitations](docs/G502-DRIVER.md) before use. For the currently
+configured keyboard macro and mouse button map, see
+[Control Map — G510s keyboard & G502 HERO mouse](docs/CONTROLS-DIAGRAM.md).
 
 ### 1. Launch the Control Deck (TUI)
 
