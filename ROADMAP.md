@@ -185,7 +185,7 @@ A modern Linux hardware control deck and driver for the Logitech G510 and G510s 
 ---
 
 ## Phase 12: G502 Guarded Profile-2 Enablement (2026-12-18)
-- [x] **New Guarded Verbs**: Added `g502ctl enable-spare-profile NEW_DIRECTORY --authorized-write-restore` (fresh backup, live directory equality, one-flag+CRC planned image, readback, automatic restore) and `copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore` (copy one active-profile button binding onto the inactive spare).
-- [x] **Directory Unit Tests**: Captured page-0 vector reproduces CRC `0x1b6f` and planned `0xd96a` with exactly `[6, 253, 254]` changed; corrupt/already-enabled directories are refused; `crc_ccitt` exported from `src/g502/profile.rs`.
+- [x] **New Guarded Verbs**: Added `g502ctl enable-spare-profile NEW_DIRECTORY --authorized-write-restore`, `disable-spare-profile NEW_DIRECTORY --authorized-write-restore` (same fresh-backup, live directory equality, one-flag+CRC image, readback and automatic restore; refuses to disable the last enabled profile), and `copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore` (copy one active-profile button binding onto the inactive spare).
+- [x] **Directory Unit Tests**: Captured page-0 vector reproduces CRC `0x1b6f` and planned `0xd96a` with exactly `[6, 253, 254]` changed; corrupt/already-enabled/already-disabled/last-enabled directories are refused; enable-then-disable reproduces the original bytes; `crc_ccitt` exported from `src/g502/profile.rs`.
 - [x] **Applied & Verified**: Directory slot 2 enabled (page 0 sha256 `45ce82…`), page 2 thumb binding changed from DPI-shift to F13 `[80, 02, 00, 68]` (sha256 `8196d6…`), backup parses as 2 enabled profiles, only pages 0/2 changed, ROM and other pages identical, active profile still page 1.
 - [x] **Docs & Evidence**: README and `docs/G502-DRIVER.md` updated; backups/verification retained in `~/.local/state/hax/artifacts/g502-profile-enable-20261218-070035/`.

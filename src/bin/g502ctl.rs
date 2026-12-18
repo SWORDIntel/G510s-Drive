@@ -735,14 +735,15 @@ fn test_spare_profile(
     Ok(())
 }
 
-/// Build the directory image that enables one additional writable profile. Only the
-/// enabled flag of `slot` (1-based, must currently be disabled) and the trailing CRC may
-/// change; every other byte, including all page numbers, is preserved.
-fn directory_with_slot_enabled(
+/// Build the directory image that enables or disables one writable profile slot. Only
+/// the enabled flag of `slot` (1-based) and the trailing CRC may change; every other
+/// byte, including all page numbers, is preserved.
+fn directory_with_slot_state(
     original: &[u8; SECTOR_SIZE],
     profile_count: u8,
     sector_count: u8,
     slot: usize,
+    enabled: bool,
 ) -> Result<[u8; SECTOR_SIZE], Box<dyn Error>> {
     let entries = parse_directory(original, 0, profile_count, sector_count)?;
     if !sector_crc_valid(original) {
@@ -752,15 +753,31 @@ fn directory_with_slot_enabled(
         return Err(invalid("profile slot is outside the directory").into());
     }
     let entry = &entries[slot - 1];
-    if entry.enabled {
-        return Err(invalid("profile slot is already enabled").into());
+    if entry.enabled == enabled {
+        return Err(
+            invalid(if enabled {
+                "profile slot is already enabled"
+            } else {
+                "profile slot is already disabled"
+            })
+            .into(),
+        );
+    }
+    if !enabled && entries.iter().filter(|entry| entry.enabled).count() <= 1 {
+        return Err(invalid("refusing to disable the last enabled profile").into());
     }
     let mut proposed = *original;
     let flag = (slot - 1) * 4 + 2;
-    if original[flag] != 0 {
-        return Err(invalid("disabled profile flag is not zero").into());
+    let expected = if enabled { 0 } else { 1 };
+    if original[flag] != expected {
+        return Err(invalid(if enabled {
+            "disabled profile flag is not zero"
+        } else {
+            "enabled profile flag is not one"
+        })
+        .into());
     }
-    proposed[flag] = 1;
+    proposed[flag] = if enabled { 1 } else { 0 };
     let crc = crc_ccitt(&proposed[..SECTOR_SIZE - 2]);
     proposed[SECTOR_SIZE - 2..].copy_from_slice(&crc.to_be_bytes());
     let changed: Vec<usize> = (0..SECTOR_SIZE)
@@ -772,14 +789,16 @@ fn directory_with_slot_enabled(
     Ok(proposed)
 }
 
-/// Enable a second onboard profile by flipping exactly one directory flag. This is the
-/// only path that writes page 0: it takes a fresh backup, proves the live directory is
-/// byte-identical, writes, reads back, and restores the original directory if the
-/// readback is not the planned image. It never activates a profile or changes the
-/// active page, DPI, report rate, buttons or LEDs.
-fn enable_spare_profile<T: ReportTransport>(
+/// Enable or disable the spare page (slot 2) by flipping exactly one directory flag.
+/// This is the only path that writes page 0: it takes a fresh backup, proves the live
+/// directory is byte-identical, writes, reads back, and restores the original directory
+/// if the readback is not the planned image. It never activates a profile or changes
+/// the active page, DPI, report rate, buttons or LEDs, and refuses to disable the last
+/// enabled profile.
+fn set_spare_profile_enabled<T: ReportTransport>(
     mut device: Device<T>,
     directory: &Path,
+    enable: bool,
 ) -> Result<(), Box<dyn Error>> {
     known_clients_stopped()?;
     backup(&mut device, directory)?;
@@ -789,7 +808,7 @@ fn enable_spare_profile<T: ReportTransport>(
     let (index, desc) = matching_device(&mut device, &manifest)?;
     if desc.profile_count != 5 || desc.sector_count != 16 || desc.sector_size != SECTOR_SIZE as u16
     {
-        return Err(invalid("spare enable requires observed G502 profile geometry").into());
+        return Err(invalid("spare profile edit requires observed G502 profile geometry").into());
     }
     let pages = checked_bank(directory, &manifest["pages"], desc.sector_count, true)?;
     let original: [u8; SECTOR_SIZE] = pages[0]
@@ -797,13 +816,19 @@ fn enable_spare_profile<T: ReportTransport>(
         .try_into()
         .map_err(|_| invalid("directory sector has unexpected length"))?;
     let entries = parse_directory(&original, 0, desc.profile_count, desc.sector_count)?;
+    let expected_page2 = !enable;
     if entries.len() < 2
         || entries[0].page != 1
         || !entries[0].enabled
         || entries[1].page != 2
-        || entries[1].enabled
+        || entries[1].enabled != expected_page2
     {
-        return Err(invalid("expected enabled page 1 and disabled page 2").into());
+        return Err(invalid(if enable {
+            "expected enabled page 1 and disabled page 2"
+        } else {
+            "expected enabled page 1 and enabled page 2"
+        })
+        .into());
     }
     // Page 2 must be a real profile before the firmware is told it may boot into it.
     let spare = Profile::parse_format2(desc.profile_format, &pages[2])?;
@@ -815,12 +840,29 @@ fn enable_spare_profile<T: ReportTransport>(
             invalid("mouse must remain in onboard mode with writable page 1 active").into(),
         );
     }
-    let proposed = directory_with_slot_enabled(&original, desc.profile_count, desc.sector_count, 2)?;
+    let proposed = directory_with_slot_state(
+        &original,
+        desc.profile_count,
+        desc.sector_count,
+        2,
+        enable,
+    )?;
+    let preflight_name = if enable {
+        "enable-preflight.json"
+    } else {
+        "disable-preflight.json"
+    };
+    let result_name = if enable {
+        "enable-result.json"
+    } else {
+        "disable-result.json"
+    };
     write_file(&directory.join("planned-page-00.bin"), &proposed)?;
     write_file(
-        &directory.join("enable-preflight.json"),
+        &directory.join(preflight_name),
         &serde_json::to_vec_pretty(&json!({
             "target": "directory page 0 slot 2 (page 2)",
+            "enable": enable,
             "original_sha256": format!("{:x}", Sha256::digest(original)),
             "planned_sha256": format!("{:x}", Sha256::digest(proposed)),
             "active": active[..2], "mode": mode[0],
@@ -870,12 +912,13 @@ fn enable_spare_profile<T: ReportTransport>(
         )
         .into());
     }
+    let current_slot_enabled = if verified { enable } else { !enable };
     write_file(
-        &directory.join("enable-result.json"),
+        &directory.join(result_name),
         &serde_json::to_vec_pretty(&json!({
             "write_acknowledged": write.is_ok(),
             "directory_readback_verified": verified,
-            "slot_2_enabled": verified,
+            "slot_2_enabled": current_slot_enabled,
             "active_profile_unchanged": true,
         }))?,
     )?;
@@ -887,8 +930,25 @@ fn enable_spare_profile<T: ReportTransport>(
     if !verified {
         return Err(invalid("directory write was not observed; original restored").into());
     }
-    println!("directory slot 2 enabled and verified; active profile unchanged (still page 1)");
+    println!(
+        "directory slot 2 {} and verified; active profile unchanged (still page 1)",
+        if enable { "enabled" } else { "disabled" }
+    );
     Ok(())
+}
+
+fn enable_spare_profile<T: ReportTransport>(
+    device: Device<T>,
+    directory: &Path,
+) -> Result<(), Box<dyn Error>> {
+    set_spare_profile_enabled(device, directory, true)
+}
+
+fn disable_spare_profile<T: ReportTransport>(
+    device: Device<T>,
+    directory: &Path,
+) -> Result<(), Box<dyn Error>> {
+    set_spare_profile_enabled(device, directory, false)
 }
 
 /// Copy one button binding from the active profile onto the same slot of the inactive
@@ -1226,7 +1286,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         [command, _, flag]
             if (command == "test-spare-profile"
                 || command == "restore-spare-profile"
-                || command == "enable-spare-profile")
+                || command == "enable-spare-profile"
+                || command == "disable-spare-profile")
                 && flag == "--authorized-write-restore" =>
         {
             command
@@ -1237,7 +1298,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             command
         }
         _ => {
-            eprintln!("Usage: g502ctl <owner status|owner led-status|owner cycle-dpi|owner cycle-profile|owner set-dpi DPI|owner set-rate MS|owner set-rgb #RRGGBB|probe|status|info|input-info|observe-f13|observe-buttons|backup NEW_DIRECTORY|inspect-backup DIRECTORY|show-backup DIRECTORY|compare-backup DIRECTORY|test-spare-profile NEW_DIRECTORY --authorized-write-restore|restore-spare-profile TEST_DIRECTORY --authorized-write-restore|enable-spare-profile NEW_DIRECTORY --authorized-write-restore|copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore>");
+            eprintln!("Usage: g502ctl <owner status|owner led-status|owner cycle-dpi|owner cycle-profile|owner set-dpi DPI|owner set-rate MS|owner set-rgb #RRGGBB|probe|status|info|input-info|observe-f13|observe-buttons|backup NEW_DIRECTORY|inspect-backup DIRECTORY|show-backup DIRECTORY|compare-backup DIRECTORY|test-spare-profile NEW_DIRECTORY --authorized-write-restore|restore-spare-profile TEST_DIRECTORY --authorized-write-restore|enable-spare-profile NEW_DIRECTORY --authorized-write-restore|disable-spare-profile NEW_DIRECTORY --authorized-write-restore|copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore>");
             std::process::exit(2);
         }
     };
@@ -1367,6 +1428,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("test-spare-profile") => test_spare_profile(device, Path::new(&args[1]))?,
         Some("restore-spare-profile") => restore_spare_profile(device, Path::new(&args[1]))?,
         Some("enable-spare-profile") => enable_spare_profile(device, Path::new(&args[1]))?,
+        Some("disable-spare-profile") => disable_spare_profile(device, Path::new(&args[1]))?,
         Some("copy-binding-to-spare") => {
             let slot: usize = args[2]
                 .to_str()
@@ -1404,7 +1466,7 @@ mod tests {
         assert_eq!(crc, 0x1b6f, "vector must reproduce the captured directory CRC");
         assert!(sector_crc_valid(&original));
 
-        let proposed = directory_with_slot_enabled(&original, 5, 16, 2).unwrap();
+        let proposed = directory_with_slot_state(&original, 5, 16, 2, true).unwrap();
         assert!(sector_crc_valid(&proposed));
         let changed: Vec<usize> = (0..SECTOR_SIZE)
             .filter(|&i| original[i] != proposed[i])
@@ -1422,9 +1484,36 @@ mod tests {
         assert!(!entries[2].enabled);
 
         // An already-enabled slot is refused rather than rewritten.
-        assert!(directory_with_slot_enabled(&proposed, 5, 16, 2).is_err());
-        assert!(directory_with_slot_enabled(&proposed, 5, 16, 0).is_err());
-        assert!(directory_with_slot_enabled(&proposed, 5, 16, 6).is_err());
+        assert!(directory_with_slot_state(&proposed, 5, 16, 2, true).is_err());
+        assert!(directory_with_slot_state(&proposed, 5, 16, 0, true).is_err());
+        assert!(directory_with_slot_state(&proposed, 5, 16, 6, true).is_err());
+    }
+
+    /// Disabling slot 2 must reproduce the pre-enable directory byte-for-byte, and a
+    /// disabled or last-enabled slot must be refused.
+    #[test]
+    fn disabling_a_directory_slot_reverses_the_enable_exactly() {
+        let mut original = [0xff_u8; SECTOR_SIZE];
+        original[..24].copy_from_slice(&[
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+        ]);
+        let crc = crc_ccitt(&original[..SECTOR_SIZE - 2]);
+        original[SECTOR_SIZE - 2..].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(crc, 0x1b6f);
+
+        let enabled = directory_with_slot_state(&original, 5, 16, 2, true).unwrap();
+        let disabled = directory_with_slot_state(&enabled, 5, 16, 2, false).unwrap();
+        assert_eq!(disabled, original);
+        assert_eq!(
+            u16::from_be_bytes([disabled[SECTOR_SIZE - 2], disabled[SECTOR_SIZE - 1]]),
+            0x1b6f
+        );
+
+        let already_disabled = directory_with_slot_state(&original, 5, 16, 2, false).unwrap_err();
+        assert!(already_disabled.to_string().contains("already disabled"));
+        let last_enabled = directory_with_slot_state(&original, 5, 16, 1, false).unwrap_err();
+        assert!(last_enabled.to_string().contains("last enabled"));
     }
 
     /// A directory whose CRC is wrong must never be turned into a write image, even
@@ -1438,7 +1527,7 @@ mod tests {
         ]);
         original[SECTOR_SIZE - 2..].copy_from_slice(&[0xde, 0xad]);
         assert!(!sector_crc_valid(&original));
-        let error = directory_with_slot_enabled(&original, 5, 16, 2).unwrap_err();
+        let error = directory_with_slot_state(&original, 5, 16, 2, true).unwrap_err();
         assert!(
             error.to_string().contains("invalid CRC"),
             "unexpected error: {error}"

@@ -39,6 +39,10 @@ valid CRC but its enabled flag was 0. Two new guarded verbs were added to `g502c
   still refuses page 0), reads back, and restores the original directory automatically if the
   readback differs. Unit tests cover the exact captured directory vector, the one-flag+CRC delta,
   and refusal of corrupt or already-enabled directories.
+- `g502ctl disable-spare-profile NEW_DIRECTORY --authorized-write-restore` reverses that flag
+  through the same guarded page-0 path (fresh backup, byte-identical live directory, exact
+  one-flag+CRC delta, readback, automatic restore) and refuses to disable the last enabled
+  profile. Unit tests prove enable-then-disable reproduces the original directory byte-for-byte.
 - `g502ctl copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore` uses the normal
   page-!=0 guarded path to copy one `BindingLayer::Normal` slot from the active profile onto the
   spare page. Slot is the zero-based binding index (index 5 = byte offset 52, displayed as
@@ -54,9 +58,11 @@ pre-write backup while ROM and all other pages are identical. Live state remaine
 active page 1, report interval 1 ms (DPI 2400/default 1000 was already the pre-existing state).
 
 Caveat: the on-mouse profile switch can now select profile 2; its DPI table is
-`[400, 800, 1600, 2400, 0]` (default index 2, unlike page 1's default index 0). Slot 2's enabled
-flag is one-way in the current CLI (there is no disable verb); the original directory and page 2
-images are preserved in the fresh pre-write backup. Evidence: durable artifacts
+`[400, 800, 1600, 2400, 0]` (default index 2, unlike page 1's default index 0). Slot 2 can be
+toggled back off with `g502ctl disable-spare-profile NEW_DIRECTORY --authorized-write-restore`
+(same guards; it refuses to disable the last enabled profile and reproduces the original
+directory byte-for-byte per unit test). The original directory and page 2 images are preserved
+in the fresh pre-write backup. Evidence: durable artifacts
 `~/.local/state/hax/artifacts/g502-profile-enable-20261218-070035/` (`preflight-readonly/`,
 `enable-run/`, `post-verify/`, `binding-run/`, `final-verify/`).
 
