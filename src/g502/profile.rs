@@ -359,7 +359,7 @@ pub fn sector_crc_valid(bytes: &[u8]) -> bool {
 
 // Logitech HID++ CRC-CCITT: seed 0xffff, polynomial 0x1021, no final XOR.
 // Reference: libratbag src/hidpp-generic.c hidpp_crc_ccitt.
-fn crc_ccitt(bytes: &[u8]) -> u16 {
+pub fn crc_ccitt(bytes: &[u8]) -> u16 {
     let mut crc = 0xffff_u16;
     for &byte in bytes {
         crc ^= u16::from(byte) << 8;

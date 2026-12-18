@@ -5,7 +5,9 @@ use g510::g502::features::{
 use g510::g502::input::{
     find_keyboard_device, find_pointer_device, observe_buttons, ButtonObservation, PassiveInput,
 };
-use g510::g502::profile::{parse_directory, sector_crc_valid, BindingLayer, Profile, SECTOR_SIZE};
+use g510::g502::profile::{
+    crc_ccitt, parse_directory, sector_crc_valid, BindingLayer, Profile, SECTOR_SIZE,
+};
 use g510::g502::r#macro::{decode_format1, references};
 use g510::g502::runtime::{led_zone_details, led_zones};
 use g510::g502::{find_device, Device, HidrawTransport, ReportTransport};
@@ -517,6 +519,21 @@ fn write_writable_sector<T: ReportTransport>(
     if page == 0 || !sector_crc_valid(sector) {
         return Err(invalid("unsafe profile sector write").into());
     }
+    write_writable_sector_unchecked(device, index, page, sector)
+}
+
+/// Raw sector write with the CRC precondition only. Page 0 (the profile directory)
+/// is the one sector whose corruption leaves the firmware no valid profile, so the
+/// only caller is `enable_spare_profile`, which proves the one-flag delta first.
+fn write_writable_sector_unchecked<T: ReportTransport>(
+    device: &mut Device<T>,
+    index: u8,
+    page: u8,
+    sector: &[u8; SECTOR_SIZE],
+) -> Result<(), Box<dyn Error>> {
+    if !sector_crc_valid(sector) {
+        return Err(invalid("unsafe profile sector write").into());
+    }
     device.query_long(index, 6, &[0, page, 0, 0, 0, SECTOR_SIZE as u8])?;
     for chunk in sector.chunks(16) {
         let mut data = [0u8; 16];
@@ -715,6 +732,292 @@ fn test_spare_profile(
     println!(
         "spare page 2 test write verified and original backup restored; no profile activation"
     );
+    Ok(())
+}
+
+/// Build the directory image that enables one additional writable profile. Only the
+/// enabled flag of `slot` (1-based, must currently be disabled) and the trailing CRC may
+/// change; every other byte, including all page numbers, is preserved.
+fn directory_with_slot_enabled(
+    original: &[u8; SECTOR_SIZE],
+    profile_count: u8,
+    sector_count: u8,
+    slot: usize,
+) -> Result<[u8; SECTOR_SIZE], Box<dyn Error>> {
+    let entries = parse_directory(original, 0, profile_count, sector_count)?;
+    if !sector_crc_valid(original) {
+        return Err(invalid("directory sector has an invalid CRC; refusing to build a write image").into());
+    }
+    if slot == 0 || slot > entries.len() {
+        return Err(invalid("profile slot is outside the directory").into());
+    }
+    let entry = &entries[slot - 1];
+    if entry.enabled {
+        return Err(invalid("profile slot is already enabled").into());
+    }
+    let mut proposed = *original;
+    let flag = (slot - 1) * 4 + 2;
+    if original[flag] != 0 {
+        return Err(invalid("disabled profile flag is not zero").into());
+    }
+    proposed[flag] = 1;
+    let crc = crc_ccitt(&proposed[..SECTOR_SIZE - 2]);
+    proposed[SECTOR_SIZE - 2..].copy_from_slice(&crc.to_be_bytes());
+    let changed: Vec<usize> = (0..SECTOR_SIZE)
+        .filter(|&i| original[i] != proposed[i])
+        .collect();
+    if changed != [flag, SECTOR_SIZE - 2, SECTOR_SIZE - 1] {
+        return Err(invalid("directory delta is not exactly one flag and its CRC").into());
+    }
+    Ok(proposed)
+}
+
+/// Enable a second onboard profile by flipping exactly one directory flag. This is the
+/// only path that writes page 0: it takes a fresh backup, proves the live directory is
+/// byte-identical, writes, reads back, and restores the original directory if the
+/// readback is not the planned image. It never activates a profile or changes the
+/// active page, DPI, report rate, buttons or LEDs.
+fn enable_spare_profile<T: ReportTransport>(
+    mut device: Device<T>,
+    directory: &Path,
+) -> Result<(), Box<dyn Error>> {
+    known_clients_stopped()?;
+    backup(&mut device, directory)?;
+    compare_backup(&mut device, directory)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
+    let (index, desc) = matching_device(&mut device, &manifest)?;
+    if desc.profile_count != 5 || desc.sector_count != 16 || desc.sector_size != SECTOR_SIZE as u16
+    {
+        return Err(invalid("spare enable requires observed G502 profile geometry").into());
+    }
+    let pages = checked_bank(directory, &manifest["pages"], desc.sector_count, true)?;
+    let original: [u8; SECTOR_SIZE] = pages[0]
+        .clone()
+        .try_into()
+        .map_err(|_| invalid("directory sector has unexpected length"))?;
+    let entries = parse_directory(&original, 0, desc.profile_count, desc.sector_count)?;
+    if entries.len() < 2
+        || entries[0].page != 1
+        || !entries[0].enabled
+        || entries[1].page != 2
+        || entries[1].enabled
+    {
+        return Err(invalid("expected enabled page 1 and disabled page 2").into());
+    }
+    // Page 2 must be a real profile before the firmware is told it may boot into it.
+    let spare = Profile::parse_format2(desc.profile_format, &pages[2])?;
+    spare.validate_crc()?;
+    let mode = device.query(index, 2, &[])?;
+    let active = device.query(index, 4, &[])?;
+    if mode.first() != Some(&1) || active.get(..2) != Some(&[0, 1][..]) {
+        return Err(
+            invalid("mouse must remain in onboard mode with writable page 1 active").into(),
+        );
+    }
+    let proposed = directory_with_slot_enabled(&original, desc.profile_count, desc.sector_count, 2)?;
+    write_file(&directory.join("planned-page-00.bin"), &proposed)?;
+    write_file(
+        &directory.join("enable-preflight.json"),
+        &serde_json::to_vec_pretty(&json!({
+            "target": "directory page 0 slot 2 (page 2)",
+            "original_sha256": format!("{:x}", Sha256::digest(original)),
+            "planned_sha256": format!("{:x}", Sha256::digest(proposed)),
+            "active": active[..2], "mode": mode[0],
+        }))?,
+    )?;
+    File::open(directory)?.sync_all()?;
+    if writable_page(&mut device, index, 0)? != original {
+        return Err(invalid("directory changed after backup; no write sent").into());
+    }
+    write_file(
+        &directory.join("write-started"),
+        b"page 0 directory planned; restoration required if different from writable-page-00.bin\n",
+    )?;
+    File::open(directory)?.sync_all()?;
+    known_clients_stopped()?;
+    let write = write_writable_sector_unchecked(&mut device, index, 0, &proposed);
+    drop(device);
+    let (mut device, mut index) = reconnect_matching(&manifest)?;
+    let observed: [u8; SECTOR_SIZE] = writable_page(&mut device, index, 0)?
+        .try_into()
+        .map_err(|_| invalid("directory readback has unexpected length"))?;
+    let verified = write.is_ok() && observed == proposed;
+    if observed != proposed {
+        let mut restored = false;
+        for _ in 0..2 {
+            known_clients_stopped()?;
+            let result = write_writable_sector_unchecked(&mut device, index, 0, &original);
+            drop(device);
+            (device, index) = reconnect_matching(&manifest)?;
+            let current = writable_page(&mut device, index, 0)?;
+            if current == original {
+                restored = true;
+                break;
+            }
+            eprintln!("directory restore attempt failed ({result:?}); retrying once");
+        }
+        if !restored {
+            return Err(invalid(
+                "directory restoration not verified; keep competing clients stopped",
+            )
+            .into());
+        }
+    }
+    if device.query(index, 2, &[])? != mode || device.query(index, 4, &[])? != active {
+        return Err(invalid(
+            "mode or active profile changed during directory write; inspect before resuming clients",
+        )
+        .into());
+    }
+    write_file(
+        &directory.join("enable-result.json"),
+        &serde_json::to_vec_pretty(&json!({
+            "write_acknowledged": write.is_ok(),
+            "directory_readback_verified": verified,
+            "slot_2_enabled": verified,
+            "active_profile_unchanged": true,
+        }))?,
+    )?;
+    if let Err(error) = write {
+        return Err(
+            io::Error::other(format!("directory write failed: {error}")).into(),
+        );
+    }
+    if !verified {
+        return Err(invalid("directory write was not observed; original restored").into());
+    }
+    println!("directory slot 2 enabled and verified; active profile unchanged (still page 1)");
+    Ok(())
+}
+
+/// Copy one button binding from the active profile onto the same slot of the inactive
+/// spare page, so switching profiles keeps the button's behaviour. Uses the guarded
+/// page != 0 write path: fresh backup, live-sector equality, readback and automatic
+/// restoration of the original sector. Never changes the directory, the active page or
+/// any setting other than that one binding.
+fn copy_binding_to_spare<T: ReportTransport>(
+    mut device: Device<T>,
+    directory: &Path,
+    slot: usize,
+) -> Result<(), Box<dyn Error>> {
+    known_clients_stopped()?;
+    backup(&mut device, directory)?;
+    compare_backup(&mut device, directory)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
+    let (index, desc) = matching_device(&mut device, &manifest)?;
+    if desc.profile_count != 5 || desc.sector_count != 16 || desc.sector_size != SECTOR_SIZE as u16
+    {
+        return Err(invalid("spare binding copy requires observed G502 profile geometry").into());
+    }
+    let pages = checked_bank(directory, &manifest["pages"], desc.sector_count, true)?;
+    let original_bytes: [u8; SECTOR_SIZE] = pages[2]
+        .clone()
+        .try_into()
+        .map_err(|_| invalid("spare sector has unexpected length"))?;
+    let mut proposed = Profile::parse_format2(desc.profile_format, &original_bytes)?;
+    proposed.validate_crc()?;
+    let active = Profile::parse_format2(desc.profile_format, &pages[1])?;
+    active.validate_crc()?;
+    let source = active.binding(BindingLayer::Normal, slot)?;
+    let previous = proposed.binding(BindingLayer::Normal, slot)?;
+    if previous == source {
+        return Err(invalid("spare binding already matches the active profile; nothing to write").into());
+    }
+    proposed.set_binding(BindingLayer::Normal, slot, source)?;
+    proposed.finalize_crc();
+    let planned = proposed.ready_to_write()?;
+    // Exactly the binding and its CRC may change; anything else means the parser
+    // normalised bytes we did not intend to edit.
+    let offset = 32 + 4 * slot;
+    let expected: Vec<usize> = (offset..offset + 4)
+        .chain([SECTOR_SIZE - 2, SECTOR_SIZE - 1])
+        .collect();
+    let changed: Vec<usize> = (0..SECTOR_SIZE)
+        .filter(|&i| original_bytes[i] != planned[i])
+        .collect();
+    if changed != expected {
+        return Err(invalid("binding copy delta is not exactly one slot and its CRC").into());
+    }
+    let mode = device.query(index, 2, &[])?;
+    let active_page = device.query(index, 4, &[])?;
+    if mode.first() != Some(&1) || active_page.get(..2) != Some(&[0, 1][..]) {
+        return Err(
+            invalid("mouse must remain in onboard mode with writable page 1 active").into(),
+        );
+    }
+    write_file(&directory.join("planned-page-02.bin"), &planned)?;
+    write_file(
+        &directory.join("binding-preflight.json"),
+        &serde_json::to_vec_pretty(&json!({
+            "page": 2, "slot": slot, "layer": "normal",
+            "from": format!("{:02x?}", previous),
+            "binding": format!("{:02x?}", source),
+            "original_sha256": format!("{:x}", Sha256::digest(original_bytes)),
+            "planned_sha256": format!("{:x}", Sha256::digest(planned)),
+            "active": active_page[..2], "mode": mode[0],
+        }))?,
+    )?;
+    File::open(directory)?.sync_all()?;
+    if writable_page(&mut device, index, 2)? != original_bytes {
+        return Err(invalid("spare sector changed after backup; no write sent").into());
+    }
+    write_file(
+        &directory.join("write-started"),
+        b"page 2 planned; restoration required if different from page-02.bin\n",
+    )?;
+    File::open(directory)?.sync_all()?;
+    confirm_spare_inactive(&mut device, index, &pages[0])?;
+    known_clients_stopped()?;
+    let write = write_writable_sector(&mut device, index, 2, &planned);
+    drop(device);
+    let (mut device, mut index) = reconnect_matching(&manifest)?;
+    let observed = writable_page(&mut device, index, 2)?;
+    let verified = write.is_ok() && observed == planned;
+    if observed != planned {
+        let mut restored = false;
+        for _ in 0..2 {
+            confirm_spare_inactive(&mut device, index, &pages[0])?;
+            known_clients_stopped()?;
+            let result = write_writable_sector(&mut device, index, 2, &original_bytes);
+            drop(device);
+            (device, index) = reconnect_matching(&manifest)?;
+            if writable_page(&mut device, index, 2)? == original_bytes {
+                restored = true;
+                break;
+            }
+            eprintln!("spare page restore attempt failed ({result:?}); retrying once");
+        }
+        if !restored {
+            return Err(invalid(
+                "spare page restoration not verified; keep competing clients stopped",
+            )
+            .into());
+        }
+    }
+    if device.query(index, 2, &[])? != mode || device.query(index, 4, &[])? != active_page {
+        return Err(invalid(
+            "mode or active profile changed during binding copy; inspect before resuming clients",
+        )
+        .into());
+    }
+    write_file(
+        &directory.join("binding-result.json"),
+        &serde_json::to_vec_pretty(&json!({
+            "write_acknowledged": write.is_ok(),
+            "sector_readback_verified": verified,
+            "binding": format!("{:02x?}", source),
+            "active_profile_unchanged": true,
+        }))?,
+    )?;
+    if let Err(error) = write {
+        return Err(io::Error::other(format!("binding copy failed: {error}")).into());
+    }
+    if !verified {
+        return Err(invalid("binding copy was not observed; original restored").into());
+    }
+    println!("spare page 2 slot {slot} now matches the active profile ({source:02x?}); active profile unchanged");
     Ok(())
 }
 
@@ -921,13 +1224,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             command
         }
         [command, _, flag]
-            if (command == "test-spare-profile" || command == "restore-spare-profile")
+            if (command == "test-spare-profile"
+                || command == "restore-spare-profile"
+                || command == "enable-spare-profile")
                 && flag == "--authorized-write-restore" =>
         {
             command
         }
+        [command, _, _, flag]
+            if command == "copy-binding-to-spare" && flag == "--authorized-write-restore" =>
+        {
+            command
+        }
         _ => {
-            eprintln!("Usage: g502ctl <owner status|owner led-status|owner cycle-dpi|owner cycle-profile|owner set-dpi DPI|owner set-rate MS|owner set-rgb #RRGGBB|probe|status|info|input-info|observe-f13|observe-buttons|backup NEW_DIRECTORY|inspect-backup DIRECTORY|show-backup DIRECTORY|compare-backup DIRECTORY|test-spare-profile NEW_DIRECTORY --authorized-write-restore|restore-spare-profile TEST_DIRECTORY --authorized-write-restore>");
+            eprintln!("Usage: g502ctl <owner status|owner led-status|owner cycle-dpi|owner cycle-profile|owner set-dpi DPI|owner set-rate MS|owner set-rgb #RRGGBB|probe|status|info|input-info|observe-f13|observe-buttons|backup NEW_DIRECTORY|inspect-backup DIRECTORY|show-backup DIRECTORY|compare-backup DIRECTORY|test-spare-profile NEW_DIRECTORY --authorized-write-restore|restore-spare-profile TEST_DIRECTORY --authorized-write-restore|enable-spare-profile NEW_DIRECTORY --authorized-write-restore|copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore>");
             std::process::exit(2);
         }
     };
@@ -1056,6 +1366,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("backup") => backup(&mut device, Path::new(&args[1]))?,
         Some("test-spare-profile") => test_spare_profile(device, Path::new(&args[1]))?,
         Some("restore-spare-profile") => restore_spare_profile(device, Path::new(&args[1]))?,
+        Some("enable-spare-profile") => enable_spare_profile(device, Path::new(&args[1]))?,
+        Some("copy-binding-to-spare") => {
+            let slot: usize = args[2]
+                .to_str()
+                .ok_or_else(|| invalid("slot must be a number in 0..16"))?
+                .parse()
+                .map_err(|_| invalid("slot must be a number in 0..16"))?;
+            copy_binding_to_spare(device, Path::new(&args[1]), slot)?
+        }
         Some("compare-backup") => {
             compare_backup(&mut device, Path::new(&args[1]))?;
             println!("connected device matches backup identity, geometry and sectors; no restore validation");
@@ -1068,6 +1387,63 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The directory image must only ever differ from the original by the enabled flag
+    /// and its CRC. Vector: operator G502 HERO writable page 0 (CRC 0x1b6f), captured
+    /// read-only 2026-12-16.
+    #[test]
+    fn enabling_a_directory_slot_changes_only_the_flag_and_crc() {
+        // Bytes 0..24 verbatim from the captured sector; 24..253 are the erased tail.
+        let mut original = [0xff_u8; SECTOR_SIZE];
+        original[..24].copy_from_slice(&[
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+        ]);
+        let crc = crc_ccitt(&original[..SECTOR_SIZE - 2]);
+        original[SECTOR_SIZE - 2..].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(crc, 0x1b6f, "vector must reproduce the captured directory CRC");
+        assert!(sector_crc_valid(&original));
+
+        let proposed = directory_with_slot_enabled(&original, 5, 16, 2).unwrap();
+        assert!(sector_crc_valid(&proposed));
+        let changed: Vec<usize> = (0..SECTOR_SIZE)
+            .filter(|&i| original[i] != proposed[i])
+            .collect();
+        assert_eq!(changed, vec![6, SECTOR_SIZE - 2, SECTOR_SIZE - 1]);
+        assert_eq!(proposed[6], 1);
+        assert_eq!(
+            u16::from_be_bytes([proposed[SECTOR_SIZE - 2], proposed[SECTOR_SIZE - 1]]),
+            0xd96a
+        );
+
+        let entries = parse_directory(&proposed, 0, 5, 16).unwrap();
+        assert!(entries[0].enabled && entries[0].page == 1);
+        assert!(entries[1].enabled && entries[1].page == 2);
+        assert!(!entries[2].enabled);
+
+        // An already-enabled slot is refused rather than rewritten.
+        assert!(directory_with_slot_enabled(&proposed, 5, 16, 2).is_err());
+        assert!(directory_with_slot_enabled(&proposed, 5, 16, 0).is_err());
+        assert!(directory_with_slot_enabled(&proposed, 5, 16, 6).is_err());
+    }
+
+    /// A directory whose CRC is wrong must never be turned into a write image, even
+    /// though re-CRCing would produce a self-consistent sector.
+    #[test]
+    fn a_corrupt_directory_is_rejected_before_any_flag_change() {
+        let mut original = [0xff_u8; SECTOR_SIZE];
+        original[..24].copy_from_slice(&[
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+        ]);
+        original[SECTOR_SIZE - 2..].copy_from_slice(&[0xde, 0xad]);
+        assert!(!sector_crc_valid(&original));
+        let error = directory_with_slot_enabled(&original, 5, 16, 2).unwrap_err();
+        assert!(
+            error.to_string().contains("invalid CRC"),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn owner_client_tolerates_socket_startup_race_without_hidraw_fallback() {

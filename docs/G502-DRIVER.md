@@ -23,8 +23,42 @@ G6 launches ARXANT Terminal in profiles M1/M2/M3 via `~/.config/g510s-drive/conf
 G502 thumb/F13 terminal launch is unbound: bare `c:191` was removed from
 `~/.config/hax/xbindkeysrc` (Ctrl+Shift still toggles voice), `g510-thumb-launch.service` is
 disabled, and `~/.config/g510/g502-thumb-launch.conf` has an empty `COMMAND`. Rebind G6 to your
-own terminal in your config. The validation run logs below are retained as history; the G502
-owner status (`g502d` disabled/inactive, ratbagd + `g510-g502-deck.service` active) is unchanged.
+own terminal in your config. The validation run logs below are retained as history; service
+ownership was not changed by the profile edits (`g502d` disabled/inactive, and
+`ratbagd.service` / `g510-g502-deck.service` were inactive during the writes).
+
+## Onboard profile 2 enablement (2026-12-18)
+
+The profile directory (writable page 0) originally enabled only page 1; page 2 existed with a
+valid CRC but its enabled flag was 0. Two new guarded verbs were added to `g502ctl`:
+
+- `g502ctl enable-spare-profile NEW_DIRECTORY --authorized-write-restore` takes a fresh backup,
+  verifies the live directory is byte-identical to it, builds an image that changes only the
+  disabled slot's flag and the CRC (`1b6f -> d96a`; sha256 `d53356... -> 45ce82...`), writes
+  page 0 through `write_writable_sector_unchecked` (the only page-0 writer; the generic guard
+  still refuses page 0), reads back, and restores the original directory automatically if the
+  readback differs. Unit tests cover the exact captured directory vector, the one-flag+CRC delta,
+  and refusal of corrupt or already-enabled directories.
+- `g502ctl copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore` uses the normal
+  page-!=0 guarded path to copy one `BindingLayer::Normal` slot from the active profile onto the
+  spare page. Slot is the zero-based binding index (index 5 = byte offset 52, displayed as
+  `Normal binding slot 6` by `show-backup`). It verifies the delta is exactly the 4 binding bytes
+  plus the 2 CRC bytes, writes, reads back, and restores on mismatch.
+
+Applied result: directory page 0 now has `00 02 01` (slot 2 enabled, page 2 active-capable);
+both pages carry F13 `[80, 02, 00, 68]` on that binding (page 2 previously had DPI-shift
+`[90, 07, ff, ff]`). Independent post-write backup: live page 0 sha256 `45ce82...` matches the
+planned image, page 2 sha256 `8196d6...` matches two independent computations, `inspect-backup`
+reports **2 enabled writable profiles**, and only writable pages 0 and 2 differ from the
+pre-write backup while ROM and all other pages are identical. Live state remained onboard mode 1,
+active page 1, report interval 1 ms (DPI 2400/default 1000 was already the pre-existing state).
+
+Caveat: the on-mouse profile switch can now select profile 2; its DPI table is
+`[400, 800, 1600, 2400, 0]` (default index 2, unlike page 1's default index 0). Slot 2's enabled
+flag is one-way in the current CLI (there is no disable verb); the original directory and page 2
+images are preserved in the fresh pre-write backup. Evidence: durable artifacts
+`~/.local/state/hax/artifacts/g502-profile-enable-20261218-070035/` (`preflight-readonly/`,
+`enable-run/`, `post-verify/`, `binding-run/`, `final-verify/`).
 
 ```sh
 g502ctl probe                 # HID++ version and feature IDs with runtime indexes

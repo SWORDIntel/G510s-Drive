@@ -181,3 +181,11 @@ A modern Linux hardware control deck and driver for the Logitech G510 and G510s 
 - [x] **Peripheral Shortcut Cleanup**: G6 is bound to ARXANT Terminal in M1/M2/M3 in the workstation config; the G502 thumb/F13 terminal launch was removed and `g510-thumb-launch.service` is installed disabled/opt-in. Documentation notes that users should rebind G6 to their own terminal.
 - [x] **Documentation Refresh**: Updated `README.md`, `docs/KEYBOARD-CONTROLS.md`, `docs/PLUGINS.md`, G502 status docs, and packaging comments for the C++ backend, socket resolution, and G6 rebinding guidance.
 - [x] **Consumer Control Grab Safeguard (2026-12-18)**: Updated `find_consumer_device()` (`deck-cpp/src/backend/events.cpp`) and `is_g510_consumer_device()` (`src/events.rs`) to reject evdev nodes advertising `KEY_A`, `KEY_ENTER`, or `KEY_SPACE` so `EVIOCGRAB` targets only the dedicated Consumer Control interface and never swallows primary typing input; documented verification in `README.md` and `docs/KEYBOARD-CONTROLS.md`.
+
+---
+
+## Phase 12: G502 Guarded Profile-2 Enablement (2026-12-18)
+- [x] **New Guarded Verbs**: Added `g502ctl enable-spare-profile NEW_DIRECTORY --authorized-write-restore` (fresh backup, live directory equality, one-flag+CRC planned image, readback, automatic restore) and `copy-binding-to-spare NEW_DIRECTORY SLOT --authorized-write-restore` (copy one active-profile button binding onto the inactive spare).
+- [x] **Directory Unit Tests**: Captured page-0 vector reproduces CRC `0x1b6f` and planned `0xd96a` with exactly `[6, 253, 254]` changed; corrupt/already-enabled directories are refused; `crc_ccitt` exported from `src/g502/profile.rs`.
+- [x] **Applied & Verified**: Directory slot 2 enabled (page 0 sha256 `45ce82…`), page 2 thumb binding changed from DPI-shift to F13 `[80, 02, 00, 68]` (sha256 `8196d6…`), backup parses as 2 enabled profiles, only pages 0/2 changed, ROM and other pages identical, active profile still page 1.
+- [x] **Docs & Evidence**: README and `docs/G502-DRIVER.md` updated; backups/verification retained in `~/.local/state/hax/artifacts/g502-profile-enable-20261218-070035/`.

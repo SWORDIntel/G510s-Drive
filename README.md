@@ -75,9 +75,12 @@ queries.
 ## How to use it
 
 The wired G502 HERO HID++ CLI offers read-only device/LED status, raw sector backup, offline
-profile inspection, live read-only backup comparison and passive button/F13 observation. One
-explicitly guarded spare-profile write/restore test is also available; general writes are not.
-See [G502 driver status and limitations](docs/G502-DRIVER.md) before use.
+profile inspection, live read-only backup comparison and passive button/F13 observation. Guarded
+write paths (`--authorized-write-restore`) cover a bounded spare-profile test, enabling a second
+onboard profile with a one-flag directory update (`enable-spare-profile`), and copying one button
+binding from the active profile to the spare (`copy-binding-to-spare`). General profile/firmware
+flashing is still intentionally not exposed. See
+[G502 driver status and limitations](docs/G502-DRIVER.md) before use.
 
 ### 1. Launch the Control Deck (TUI)
 
