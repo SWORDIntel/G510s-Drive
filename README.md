@@ -247,6 +247,9 @@ The repository includes a packaging tool that builds standard, reproducible Debi
 #### Does typing freeze when the screen updates?
 **No.** Older legacy tools detached the keyboard driver to send USB frames, causing dropped keystrokes. This driver writes directly to the Linux kernel `hidraw` interface for the LCD while leaving the keyboard input driver completely intact.
 
+#### Can the volume-roller `EVIOCGRAB` block normal keyboard typing?
+**No.** Although the G510s primary keyboard node (`input0`) also advertises `KEY_VOLUMEDOWN`/`KEY_VOLUMEUP`, both `g510deck-cpp --service` (`deck-cpp/src/backend/events.cpp`) and legacy `g510d` (`src/events.rs`) explicitly reject any evdev interface advertising `KEY_A`, `KEY_ENTER`, or `KEY_SPACE` before acquiring `EVIOCGRAB`, ensuring only the dedicated `Consumer Control` node (`input1`) is grabbed.
+
 #### Do I need to run `sudo` to use `g510ctl` or the TUI?
 **No.** The installer deploys udev rules that grant your user session access through the standard `plugdev` group and `uaccess` tags.
 

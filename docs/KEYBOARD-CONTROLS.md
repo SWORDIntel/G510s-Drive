@@ -181,7 +181,7 @@ The backend uses kernel `hidraw` Output Report 3 directly on `/dev/g510-lcd`. Th
 `deck-cpp/src/backend/` ports the Rust daemon into the deck binary:
 - LCD: `framebuffer`, `font6x10` (embedded-graphics ASCII font), `render`, `transport` (`hidraw` Output Report 3).
 - Hardware: `leds` (sysfs RGB/power-on/profile LEDs), `alerts` (flash/pulse), `audio` (`pactl` mic/sink mute), `telemetry` (CPU, RAM, temperature, network, security, MPRIS, agent status).
-- Input: `events` (G510 gaming keys, consumer-control exclusive grab) and `macros` (config JSON, `keys`/`exec`/recorded actions, `/dev/uinput` injector).
+- Input: `events` (G510 gaming keys; Consumer Control exclusive `EVIOCGRAB` on the dedicated `input1` volume/media node, explicitly rejecting any evdev interface advertising `KEY_A`, `KEY_ENTER`, or `KEY_SPACE` so the primary typing keyboard on `input0` is never grabbed) and `macros` (config JSON, `keys`/`exec`/recorded actions, `/dev/uinput` injector).
 - Service: `ipc_server` (JSON-lines socket API compatible with existing plugins/`g502d`/`g510ctl`) and `service` (carousel loop, file-based IPC fallbacks, systemd watchdog notification).
 
-The IPC `get_status` response keeps the legacy `"daemon": "g510d"` and `"version": "0.2.0"` fields for backward compatibility.
+The IPC `get_status` response keeps the legacy `"daemon": "g510d"` and `"version": "0.2.0"` fields for backward compatibility. To confirm which evdev node holds the Consumer Control grab, check `journalctl --user -u g510-status.service -n 20` and verify the reported `/dev/input/event*` path maps to `Logitech G510s Gaming Keyboard Consumer Control` rather than the primary typing keyboard.
